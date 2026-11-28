@@ -39,6 +39,28 @@ export function formatDuration(seconds: number): string {
 	return `${rest}s`;
 }
 
+/**
+ * Human-readable task target for public announcements, e.g. "15 minutes".
+ * Unlike formatDuration() this is prose rather than a compact timer.
+ */
+export function formatTaskDuration(seconds: number): string {
+	if (!Number.isFinite(seconds) || seconds <= 0) return '0 seconds';
+
+	const minutes = Math.round(seconds / 60);
+	if (minutes < 1) return `${Math.round(seconds)} seconds`;
+
+	if (minutes < 60) {
+		return `${minutes} minute${minutes === 1 ? '' : 's'}`;
+	}
+
+	const hours = Math.floor(minutes / 60);
+	const rest = minutes % 60;
+	const hourText = `${hours} hour${hours === 1 ? '' : 's'}`;
+	return rest > 0
+		? `${hourText} ${rest} minute${rest === 1 ? '' : 's'}`
+		: hourText;
+}
+
 export function relativeTime(iso: string | null): string {
 	if (!iso) return 'never';
 

@@ -10,6 +10,7 @@ import {
 	COLORS,
 	EMOJI,
 	formatDuration,
+	formatTaskDuration,
 	relativeTime,
 	renderProgressBar,
 } from './theme';
@@ -30,6 +31,51 @@ const STATUS_COLOR: Record<QuestEligibility, number> = {
 	[QuestEligibility.COMPLETED]: COLORS.success,
 	[QuestEligibility.EXPIRED]: COLORS.danger,
 	[QuestEligibility.UNAVAILABLE]: COLORS.neutral,
+};
+
+/** Status shown in a public announcement, derived only from published facts. */
+export type AnnouncementStatus =
+	| 'available'
+	| 'upcoming'
+	| 'expired'
+	| 'unavailable'
+	| 'enrolled'
+	| 'in-progress'
+	| 'completed';
+
+const ANNOUNCEMENT_STATUS_COLOR: Record<AnnouncementStatus, number> = {
+	available: COLORS.primary,
+	upcoming: COLORS.info,
+	expired: COLORS.danger,
+	unavailable: COLORS.neutral,
+	enrolled: COLORS.info,
+	'in-progress': COLORS.warning,
+	completed: COLORS.success,
+};
+
+const ANNOUNCEMENT_STATUS_LABEL: Record<AnnouncementStatus, string> = {
+	available: '🟢 Available',
+	upcoming: '🔵 Upcoming',
+	expired: '🔴 Expired',
+	unavailable: '⚫ Unavailable',
+	enrolled: '🔵 Enrolled',
+	'in-progress': '🟡 In progress',
+	completed: '✅ Completed',
+};
+
+const SECTION_DIVIDER = '━━━━━━━━━━━━━━━━━━';
+
+/** Human labels for the task types Discord actually publishes. */
+const TASK_LABELS: Record<string, string> = {
+	PLAY_ON_DESKTOP: 'Play on Desktop 🖥️',
+	PLAY_ON_XBOX: 'Play on Xbox 🎮',
+	PLAY_ON_PLAYSTATION: 'Play on PlayStation 🎮',
+	STREAM_ON_DESKTOP: 'Stream on Desktop 🖥️',
+	WATCH_VIDEO: 'Watch video 🎬',
+	WATCH_VIDEO_ON_MOBILE: 'Watch video on mobile 📱',
+	PLAY_ACTIVITY: 'Play activity 🎲',
+	ACHIEVEMENT_IN_GAME: 'In-game achievement 🏅',
+	ACHIEVEMENT_IN_ACTIVITY: 'Activity achievement 🏅',
 };
 
 export function eligibilityLabel(quest: {
@@ -540,98 +586,241 @@ function platformText(quest: QuestView): string {
 	);
 }
 
+/** Clamp any user-visible text to Discord's hard field limits. */
+function fitText(value: string, max: number): string {
+	const cleaned = value.replace(/\u0000/g, '');
+	return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`;
+}
+
+/** Discord renders this as the viewer's local date and relative time. */
+function discordTimestamp(iso: string | null): string | null {
+	if (!iso) return null;
+
+	const timestamp = Date.parse(iso);
+	if (Number.isNaN(timestamp)) return null;
+
+	const seconds = Math.floor(timestamp / 1000);
+	return `<t:${seconds}:D> (<t:${seconds}:R>)`;
+}
+
+/** Discord publishes features as a bitmask in some snapshots and a list in others. */
+function countFeatures(features: number | number[] | null): number | null {
+	if (features === null) return null;
+	if (Array.isArray(features)) return features.length;
+	if (!Number.isFinite(features)) return null;
+
+	let value = Math.max(0, Math.floor(features));
+	let count = 0;
+	while (value > 0) {
+		count += value & 1;
+		value >>>= 1;
+	}
+
+	return count;
+}
+
+function taskLine(task: { type: string; target: number }): string {
+	const label =
+		TASK_LABELS[task.type] ??
+		task.type.replace(/_/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+	const duration = formatTaskDuration(task.target);
+
+	return duration === '0 seconds'
+		? `• ${label}`
+		: `• ${label} for ${duration}`;
+}
+
+type AnnouncementReward = QuestDetail['rewards'][number];
+
+function rewardRows(
+	reward: AnnouncementReward,
+	index: number,
+	total: number,
+): string[] {
+	const rows =
+		total > 1 ? [`**Reward ${index + 1}**`] : [];
+	const rewardType = REWARD_TYPE_NAMES[reward.type] ?? `Type ${reward.type}`;
+
+	rows.push(`🏆 Reward Type: ${rewardType}`);
+	if (reward.skuId) rows.push(`🎟️ SKU ID: \`${reward.skuId}\``);
+	if (reward.name?.trim()) rows.push(`🏷️ Name: ${reward.name.trim()}`);
+	if (reward.orbQuantity != null) {
+		rows.push(`💎 Orbs Amount: ${reward.orbQuantity}`);
+	}
+	if (reward.premiumOrbs != null) {
+		rows.push(`🔵 Premium Orbs: ${reward.premiumOrbs}`);
+	}
+
+	return rows;
+}
+
 /**
- * The public "new quest" announcement. It only carries catalogue data -
- * never a token, an account, a user id or any private progress.
+ * Public status is derived from published dates only. A catalogue snapshot can
+ * contain one account's user_status; never surface that in a public channel.
  */
+export function announcementStatus(
+	quest: Pick<QuestView, 'eligibility' | 'startsAt' | 'expiresAt'>,
+): AnnouncementStatus {
+	if (quest.eligibility === QuestEligibility.EXPIRED) return 'expired';
+
+	if (quest.startsAt) {
+		const starts = Date.parse(quest.startsAt);
+		if (!Number.isNaN(starts) && starts > Date.now()) return 'upcoming';
+	}
+
+	if (quest.expiresAt) {
+		const expires = Date.parse(quest.expiresAt);
+		if (!Number.isNaN(expires) && expires <= Date.now()) return 'expired';
+	}
+
+	if (quest.eligibility === QuestEligibility.UNAVAILABLE) {
+		return 'unavailable';
+	}
+
+	return 'available';
+}
+
+function announcementDescription(quest: QuestDetail): string {
+	const lines: string[] = [
+		ANNOUNCEMENT_STATUS_LABEL[announcementStatus(quest)],
+		'',
+		SECTION_DIVIDER,
+		'',
+		'**Quest Info**',
+	];
+
+	const infoRows = [
+		quest.gameTitle ? `🎮 Game Name: ${quest.gameTitle}` : null,
+		`🏷️ Quest Name: ${quest.name}`,
+		discordTimestamp(quest.startsAt)
+			? `📅 Start At: ${discordTimestamp(quest.startsAt)}`
+			: null,
+		discordTimestamp(quest.expiresAt)
+			? `🗓️ Expire At: ${discordTimestamp(quest.expiresAt)}`
+			: null,
+		quest.applicationName
+			? `📱 Application: ${quest.applicationName}`
+			: null,
+		countFeatures(quest.features) !== null
+			? `✨ Features: ${countFeatures(quest.features)}`
+			: null,
+	].filter((row): row is string => Boolean(row));
+
+	lines.push(...infoRows);
+	lines.push('', SECTION_DIVIDER, '', '**Tasks**');
+
+	if (quest.tasks.length > 0) {
+		lines.push(...quest.tasks.map(taskLine));
+	} else {
+		lines.push('• No tasks were published for this quest.');
+	}
+
+	lines.push('', SECTION_DIVIDER, '', '**Rewards**');
+
+	if (quest.rewards.length > 0) {
+		const visible = quest.rewards.slice(0, 5);
+		visible.forEach((reward, index) => {
+			lines.push(...rewardRows(reward, index, quest.rewards.length));
+			if (index < visible.length - 1) lines.push('');
+		});
+		if (quest.rewards.length > visible.length) {
+			lines.push('', `• +${quest.rewards.length - visible.length} more rewards published`);
+		}
+	} else {
+		lines.push('• No reward was advertised for this quest.');
+	}
+
+	lines.push('', SECTION_DIVIDER, '', `Quest ID: \`${quest.id}\``);
+
+	return fitText(lines.join('\n'), 4096);
+}
+
+function announcementFooter(quest: QuestDetail, nonce?: string): string {
+	return fitText(
+		[
+			ANNOUNCEMENT_BRAND,
+			`Quest ID: ${quest.id}`,
+			nonce ? `ref ${nonce}` : null,
+		]
+			.filter(Boolean)
+			.join(' | '),
+		2048,
+	);
+}
+
+function announcementImage(
+	quest: QuestDetail,
+	options: AnnouncementMediaOptions,
+): string | null {
+	return options.imagesEnabled === false
+		? null
+		: quest.imageUrl ?? quest.thumbnailUrl;
+}
+
+function announcementRewardImage(quest: QuestDetail): string | null {
+	return quest.rewards.find((reward) => reward.imageUrl)?.imageUrl ?? null;
+}
+
+/**
+ * The public "new quest" message. Two embeds keep the official banner
+ * directly under the title while the sections stay readable underneath.
+ * It only carries catalogue data - never a token, account or user progress.
+ */
+export function questAnnouncementEmbeds(
+	quest: QuestDetail,
+	options: AnnouncementMediaOptions = {},
+): EmbedBuilder[] {
+	const status = announcementStatus(quest);
+	const color = ANNOUNCEMENT_STATUS_COLOR[status];
+	const url = verifiedQuestUrl(quest);
+	const image = announcementImage(quest, options);
+	const rewardImage = announcementRewardImage(quest);
+
+	const header = new EmbedBuilder()
+		.setColor(color)
+		.setTitle(fitText('New Quest Available!', 256))
+		.setDescription(
+			options.fallback !== 'omit' && options.imagesEnabled !== false && !image
+				? `${ANNOUNCEMENT_STATUS_LABEL[status]}\nNo official banner was published for this quest.`
+				: ANNOUNCEMENT_STATUS_LABEL[status],
+		)
+		.setTimestamp();
+
+	if (url) header.setURL(url);
+	if (image) header.setImage(image);
+
+	const details = new EmbedBuilder()
+		.setColor(color)
+		.setDescription(announcementDescription(quest))
+		.setFooter({ text: announcementFooter(quest, options.nonce) })
+		.setTimestamp();
+
+	if (rewardImage) details.setThumbnail(rewardImage);
+
+	return [header, details];
+}
+
+/** Single-embed compatibility renderer for callers outside the notifier. */
 export function questAnnouncementEmbed(
 	quest: QuestDetail,
 	options: AnnouncementMediaOptions = {},
 ): EmbedBuilder {
-	const reward = quest.rewards[0] ?? null;
-	const rewardText = reward
-		? `${reward.name}${reward.orbQuantity ? ` - ${reward.orbQuantity} Orbs` : ''}`
-		: 'none advertised';
-
-	const requirements = quest.tasks.length
-		? quest.tasks
-				.map((task) => `\`${task.type}\` - ${formatDuration(task.target)}`)
-				.join('\n')
-		: 'unknown';
-
-	const promo = [
-		quest.gameTitle ?? quest.applicationName ?? 'Unknown game',
-		quest.publisher ? `by ${quest.publisher}` : null,
-		quest.description ?? null,
-	]
-		.filter(Boolean)
-		.join(' - ');
-
-	const images = options.imagesEnabled !== false;
-	const videos = options.videosEnabled !== false;
-	const image = images ? quest.imageUrl ?? quest.thumbnailUrl : null;
-	const video = videos ? quest.videoUrl : null;
-	const fields: { name: string; value: string; inline?: boolean }[] = [
-		{ name: 'Reward', value: rewardText, inline: true },
-		{
-			name: 'Platform',
-			value: platformText(quest),
-			inline: true,
-		},
-		{
-			name: 'Availability',
-			value: eligibilityLabel(quest),
-			inline: true,
-		},
-		{ name: 'Task requirements', value: requirements },
-		{
-			name: 'Expires',
-			value: quest.expiresAt
-				? `${new Date(quest.expiresAt).toUTCString()} (${relativeTime(
-						quest.expiresAt,
-					)})`
-				: 'unknown',
-			inline: true,
-		},
-	];
-
-	if (video) {
-		fields.push({
-			name: 'Promotional video',
-			value: `[Watch the official video](${video})`,
-		});
-	} else if (!image && options.fallback !== 'omit') {
-		// Factual, not fabricated: Discord published no usable media here.
-		fields.push({
-			name: 'Media',
-			value: 'No promotional media was published for this quest.',
-		});
-	}
-
-	const footer = [
-		ANNOUNCEMENT_BRAND,
-		`Quest ID ${quest.id} - source: ${quest.source}${quest.live ? ' (live)' : ''}`,
-		options.nonce ? `ref ${options.nonce}` : null,
-	]
-		.filter(Boolean)
-		.join(' | ');
-
+	const status = announcementStatus(quest);
 	const embed = new EmbedBuilder()
-		.setColor(STATUS_COLOR[quest.eligibility])
-		.setTitle(`NEW QUEST: ${quest.name}`)
-		.setDescription(promo)
-		.addFields(fields)
-		.setFooter({ text: footer })
+		.setColor(ANNOUNCEMENT_STATUS_COLOR[status])
+		.setTitle(fitText('New Quest Available!', 256))
+		.setDescription(announcementDescription(quest))
+		.setFooter({ text: announcementFooter(quest, options.nonce) })
 		.setTimestamp();
 
-	if (image) {
-		embed.setImage(image);
-	}
+	const image = announcementImage(quest, options);
+	if (image) embed.setImage(image);
+
+	const rewardImage = announcementRewardImage(quest);
+	if (rewardImage) embed.setThumbnail(rewardImage);
 
 	const url = verifiedQuestUrl(quest);
-	if (url) {
-		embed.setURL(url);
-	}
+	if (url) embed.setURL(url);
 
 	return embed;
 }

@@ -12,7 +12,7 @@ import { AccountScope } from '../services/scope';
 import { Logger } from '../utils/logger';
 import { toUserMessage } from '../utils/errors';
 import { buildQuestPages, buildQuestSelect, buildPagingRow, buildAnnouncementRow } from '../ui/components';
-import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
+import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, progressEmbed, questAnnouncementEmbeds, checkProgressEmbed } from '../ui/embeds';
 import { isAdmin } from './admin';
 import { NotFoundError } from '../utils/errors';
 import {
@@ -1006,9 +1006,10 @@ export class InteractionRouter {
 		try {
 			const detail = await services.catalog.require(questId);
 
+			const row = buildAnnouncementRow(detail);
 			await interaction.update({
-				embeds: [questAnnouncementEmbed(detail)],
-				components: [buildAnnouncementRow(detail)],
+				embeds: questAnnouncementEmbeds(detail),
+				components: row ? [row] : [],
 			});
 		} catch (error) {
 			if (!(error instanceof NotFoundError)) throw error;

@@ -7,6 +7,7 @@ import {
 } from 'discord.js';
 import { QuestDetail, QuestView } from '../models/quest';
 import {
+	announcementStatus,
 	type AnnouncementMediaOptions,
 	verifiedInviteUrl,
 	verifiedQuestUrl,
@@ -121,43 +122,45 @@ export function buildMaintenanceRow(): ActionRowBuilder<ButtonBuilder> {
 }
 
 /**
- * The buttons under a public new-quest announcement: the official quest
- * link (only when the catalogue published a verified https URL), the
- * official promo video (when published) and the public quest browser.
+ * Buttons under a public announcement. Both are native link buttons - they
+ * never claim to enrol or start a quest inside Discord. Missing, invalid or
+ * unverified urls simply produce no button.
  */
 export function buildAnnouncementRow(
 	quest: QuestDetail,
-	options: AnnouncementMediaOptions = {},
-): ActionRowBuilder<ButtonBuilder> {
+	_options: AnnouncementMediaOptions = {},
+): ActionRowBuilder<ButtonBuilder> | null {
 	const components: ButtonBuilder[] = [];
-	const url = verifiedQuestUrl(quest);
+	const status = announcementStatus(quest);
+	const destination = verifiedQuestUrl({ ctaLink: quest.ctaLink });
+	const officialPage = quest.applicationLink ?? destination;
 
-	if (url) {
+	// An expired or unavailable quest cannot be started, so no Start button.
+	if (
+		destination &&
+		status !== 'expired' &&
+		status !== 'unavailable'
+	) {
 		components.push(
 			new ButtonBuilder()
-				.setLabel('View Quest')
+				.setLabel('▶ Start')
 				.setStyle(ButtonStyle.Link)
-				.setURL(url),
+				.setURL(destination),
 		);
 	}
 
-	if (options.videosEnabled !== false && quest.videoUrl) {
+	if (officialPage) {
 		components.push(
 			new ButtonBuilder()
-				.setLabel('Watch Promo')
+				.setLabel('🔗 View Quest')
 				.setStyle(ButtonStyle.Link)
-				.setURL(quest.videoUrl),
+				.setURL(officialPage),
 		);
 	}
 
-	components.push(
-		new ButtonBuilder()
-			.setCustomId('quest:ann_quests')
-			.setLabel('Available Quests')
-			.setStyle(ButtonStyle.Primary),
-	);
-
-	return new ActionRowBuilder<ButtonBuilder>().addComponents(components);
+	return components.length > 0
+		? new ActionRowBuilder<ButtonBuilder>().addComponents(components)
+		: null;
 }
 
 /** Membership denial with an official invite button when one was configured. */

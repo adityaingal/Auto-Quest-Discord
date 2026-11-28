@@ -21,6 +21,7 @@ import {
 } from '../bot/services/questAdapter';
 import { Quest } from '../src/quest';
 import { QuestEligibility } from '../bot/models/enums';
+import type { QuestDetail } from '../bot/models/quest';
 import { AccountScope } from '../bot/services/scope';
 import {
 	buildPublicQuestPanel,
@@ -29,12 +30,14 @@ import {
 	PUBLIC_PANEL_IDS,
 } from '../bot/ui/panel';
 import {
-	questAnnouncementEmbed,
+	announcementStatus,
+	questAnnouncementEmbeds,
 	verifiedQuestUrl,
 	checkProgressEmbed,
 } from '../bot/ui/embeds';
 import { buildAnnouncementRow } from '../bot/ui/components';
 import { InteractionRouter } from '../bot/commands/interactions';
+import { COLORS } from '../bot/ui/theme';
 
 const FUTURE = new Date(Date.now() + 3600_000).toISOString();
 const PAST = new Date(Date.now() - 3600_000).toISOString();
@@ -44,6 +47,7 @@ const SCOPE: AccountScope = { userId: 'user-1', isOperator: false };
 
 type StatusOverrides = {
 	expiresAt?: string;
+	startsAt?: string;
 	enrolledAt?: string | null;
 	completedAt?: string | null;
 	claimedAt?: string | null;
@@ -77,18 +81,25 @@ function shape(id: string, options: StatusOverrides = {}) {
 				game_title: 'Test Game',
 				game_publisher: 'Publisher',
 			},
-			application: { id: 'app-1', name: 'Game' },
+			application: {
+				id: 'app-1',
+				name: 'Game',
+				link: 'https://discord.com/games/abc',
+			},
+			features: 3,
 			task_config_v2: { tasks: { WATCH_VIDEO: { target } } },
 			rewards_config: {
 				rewards: [
 					{
 						type: 4,
+						sku_id: 'sku-1',
 						orb_quantity: 700,
 						messages: { name: '700 Orbs' },
 					},
 				],
 				platforms: [0],
 			},
+			starts_at: options.startsAt ?? PAST,
 			expires_at: options.expiresAt ?? FUTURE,
 			assets: { hero: '/assets/hero.png' },
 			cta_config: {
@@ -207,42 +218,224 @@ test('the reward status uses the enum for the completed check', async () => {
 
 // ---------------------------------------------------- announcement embed
 
-test('the announcement embed carries the facts and no private data', async () => {
+test('the redesigned announcement carries the facts and no private data', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'quest-embed-'));
 	writeCatalogue(join(dir, 'quest.json'), ['ann-1']);
 	const provider = new CatalogProvider(join(dir, 'quest.json'));
 	const detail = await provider.require('ann-1');
 	rmSync(dir, { recursive: true, force: true });
 
-	const json = questAnnouncementEmbed(detail).toJSON();
-	const text = JSON.stringify(json);
+	const embeds = questAnnouncementEmbeds(detail, { nonce: 'nonce-1' });
+	const header = embeds[0].toJSON() as {
+		title?: string;
+		description?: string;
+		image?: { url?: string };
+		color?: number;
+	};
+	const body = embeds[1].toJSON() as {
+		description?: string;
+		footer?: { text?: string };
+	};
+	const text = JSON.stringify(embeds.map((embed) => embed.toJSON()));
 
-	// Name, promo text, reward, requirements, platform, expiry, availability.
-	assert.ok(text.includes('Quest ann-1'));
-	assert.ok(text.includes('Test Game'));
-	assert.ok(text.includes('700 Orbs'));
-	assert.ok(text.includes('WATCH_VIDEO'));
-	assert.ok(text.includes('Cross-platform'));
-	assert.ok(text.includes('Expires'));
-	assert.ok(text.includes('Availability'));
-	assert.ok(json.image?.url?.includes('assets/hero.png'));
+	assert.equal(header.title, 'New Quest Available!');
+	assert.equal(header.color, COLORS.primary);
+	assert.ok(header.image?.url?.includes('assets/hero.png'));
+
+	for (const marker of [
+		'Quest Info',
+		'🎮 Game Name: Test Game',
+		'🏷️ Quest Name: Quest ann-1',
+		'📅 Start At: <t:',
+		'🗓️ Expire At: <t:',
+		'📱 Application: Game',
+		'✨ Features: 2',
+		'━━━━━━━━━━━━━━━━━━',
+		'Tasks',
+		'• Watch video 🎬 for 1 minute',
+		'Rewards',
+		'🏆 Reward Type: Discord Orbs',
+		'🎟️ SKU ID: `sku-1`',
+		'🏷️ Name: 700 Orbs',
+		'💎 Orbs Amount: 700',
+		'Quest ID: `ann-1`',
+	]) {
+		assert.ok(text.includes(marker), `missing marker: ${marker}`);
+	}
+	assert.ok(body.footer?.text?.includes('Quest ID: ann-1'));
+	assert.ok(body.footer?.text?.includes('ref nonce-1'));
 
 	// Nothing account or user specific may leak into a public message.
 	assert.ok(!text.includes('user_id'));
 	assert.ok(!text.includes('user_status'));
 	assert.ok(!text.includes('token'));
 
-	// Buttons: View Quest (verified https URL) and Available Quests. The
-	// old Refresh button is no longer part of new announcements.
-	const row = buildAnnouncementRow(detail).toJSON() as {
-		components: { custom_id?: string; url?: string; label?: string }[];
+	const row = buildAnnouncementRow(detail);
+	assert.ok(row, 'a catalogue https URL should produce a button row');
+	const buttons = row.toJSON() as {
+		components: {
+			custom_id?: string;
+			url?: string;
+			label?: string;
+		}[];
 	};
-	const ids = row.components.map((component) => component.custom_id);
-	assert.ok(ids.includes('quest:ann_quests'));
-	assert.ok(!ids.some((id) => id?.startsWith('quest:ann_refresh:')));
-	const link = row.components.find((component) => component.url);
-	assert.equal(link?.label, 'View Quest');
-	assert.ok(link?.url?.startsWith('https://'));
+	const labels = buttons.components.map((component) => component.label);
+	assert.deepEqual(labels, ['▶ Start', '🔗 View Quest']);
+	assert.ok(
+		buttons.components.every((component) => component.url?.startsWith('https:')),
+	);
+	assert.ok(
+		buttons.components.every((component) => !component.custom_id),
+		'link buttons must not use interaction callbacks',
+	);
+	assert.ok(!text.includes('Refresh'));
+	assert.ok(!text.includes('Available Quests'));
+});
+
+test('missing banner, rewards and tasks are handled without invented facts', () => {
+	const detail = toQuestViewFromPayload(shape('lean')) as QuestDetail;
+	const bare: QuestDetail = {
+		...detail,
+		imageUrl: null,
+		thumbnailUrl: null,
+		rewards: [],
+		tasks: [],
+		taskTypes: [],
+	};
+
+	const embeds = questAnnouncementEmbeds(bare, { fallback: 'neutral' });
+	const header = embeds[0].toJSON() as {
+		image?: unknown;
+		description?: string;
+	};
+	const body = embeds[1].toJSON() as {
+		description?: string;
+		thumbnail?: unknown;
+	};
+
+	assert.equal(header.image, undefined);
+	assert.ok(header.description?.includes('No official banner'));
+	assert.equal(body.thumbnail, undefined);
+	assert.ok(body.description?.includes('No tasks were published'));
+	assert.ok(body.description?.includes('No reward was advertised'));
+	assert.ok(!body.description?.includes('unknown reward'));
+});
+
+test('multiple published tasks are rendered dynamically', () => {
+	const detail = toQuestViewFromPayload(shape('multi')) as QuestDetail;
+	const multi: QuestDetail = {
+		...detail,
+		tasks: [
+			{ type: 'PLAY_ON_DESKTOP', target: 900 },
+			{ type: 'PLAY_ON_XBOX', target: 900 },
+			{ type: 'PLAY_ON_PLAYSTATION', target: 900 },
+		],
+	};
+
+	const body = questAnnouncementEmbeds(multi)[1].toJSON() as {
+		description?: string;
+	};
+	assert.ok(body.description?.includes('• Play on Desktop 🖥️ for 15 minutes'));
+	assert.ok(body.description?.includes('• Play on Xbox 🎮 for 15 minutes'));
+	assert.ok(body.description?.includes('• Play on PlayStation 🎮 for 15 minutes'));
+});
+
+test('a published feature list is reported as a count', () => {
+	const detail = toQuestViewFromPayload(shape('features')) as QuestDetail;
+	const listed: QuestDetail = { ...detail, features: [3, 9, 13] };
+
+	const body = questAnnouncementEmbeds(listed)[1].toJSON() as {
+		description?: string;
+	};
+	assert.ok(body.description?.includes('✨ Features: 3'));
+});
+
+test('expired and upcoming quests use the right status and buttons', () => {
+	const detail = toQuestViewFromPayload(shape('status')) as QuestDetail;
+
+	const expired: QuestDetail = { ...detail, eligibility: QuestEligibility.EXPIRED };
+	const upcoming: QuestDetail = { ...detail, startsAt: FUTURE };
+	const unavailable: QuestDetail = {
+		...detail,
+		eligibility: QuestEligibility.UNAVAILABLE,
+	};
+
+	assert.equal(announcementStatus(expired), 'expired');
+	assert.equal(announcementStatus(upcoming), 'upcoming');
+	assert.equal(announcementStatus(unavailable), 'unavailable');
+
+	const completed = toQuestViewFromPayload(
+		shape('completed', { completedAt: PAST }),
+	) as QuestDetail;
+	assert.equal(announcementStatus(completed), 'available');
+	assert.ok(
+		!JSON.stringify(questAnnouncementEmbeds(completed)).includes('Completed'),
+		'user_status from the catalogue snapshot must not appear publicly',
+	);
+
+	const expiredHeader = questAnnouncementEmbeds(expired)[0].toJSON() as {
+		color?: number;
+		description?: string;
+	};
+	const upcomingHeader = questAnnouncementEmbeds(upcoming)[0].toJSON() as {
+		color?: number;
+		description?: string;
+	};
+	const unavailableHeader = questAnnouncementEmbeds(unavailable)[0].toJSON() as {
+		color?: number;
+		description?: string;
+	};
+	assert.equal(expiredHeader.color, COLORS.danger);
+	assert.ok(expiredHeader.description?.includes('🔴 Expired'));
+	assert.equal(upcomingHeader.color, COLORS.info);
+	assert.ok(upcomingHeader.description?.includes('🔵 Upcoming'));
+	assert.equal(unavailableHeader.color, COLORS.neutral);
+	assert.ok(unavailableHeader.description?.includes('⚫ Unavailable'));
+
+	const expiredRow = buildAnnouncementRow(expired)?.toJSON() as {
+		components: { label?: string }[];
+	} | undefined;
+	assert.deepEqual(
+		expiredRow?.components.map((component) => component.label),
+		['🔗 View Quest'],
+	);
+});
+
+test('oversized catalogue values stay within Discord embed limits', () => {
+	const detail = toQuestViewFromPayload(shape('long')) as QuestDetail;
+	const huge = 'x'.repeat(6000);
+	const long: QuestDetail = {
+		...detail,
+		name: huge,
+		gameTitle: huge,
+		applicationName: huge,
+		features: 0xffff,
+		tasks: [{ type: huge, target: 900 }],
+		rewards: [{ ...detail.rewards[0], name: huge, skuId: huge }],
+	};
+
+	const embeds = questAnnouncementEmbeds(long, { nonce: huge });
+	const header = embeds[0].toJSON() as { title?: string };
+	const body = embeds[1].toJSON() as {
+		description?: string;
+		footer?: { text?: string };
+	};
+
+	assert.ok((header.title?.length ?? 0) <= 256);
+	assert.ok((body.description?.length ?? 0) <= 4096);
+	assert.ok((body.footer?.text?.length ?? 0) <= 2048);
+});
+
+test('invalid URLs never render action buttons', () => {
+	const detail = toQuestViewFromPayload(shape('no-url')) as QuestDetail;
+	assert.equal(
+		buildAnnouncementRow({
+			...detail,
+			ctaLink: 'http://evil.example/claim',
+			applicationLink: null,
+		}),
+		null,
+	);
 });
 
 test('only a verified https URL becomes a button', () => {
@@ -505,7 +698,7 @@ test('a sent message with a failed DB write is reconciled, not reposted', async 
 	assert.equal(repositories.getAnnouncement('q2')?.reconcile_nonce, seenNonce);
 });
 
-test('a scan persists verified metadata and honours media toggles', async (t) => {
+test('a scan persists verified metadata without adding video buttons', async (t) => {
 	const { file, catalog } = tempCatalogue(t, ['q1']);
 	const db = new Database(':memory:');
 	t.after(() => db.close());
@@ -567,12 +760,18 @@ test('a scan persists verified metadata and honours media toggles', async (t) =>
 	writeWithVideo(['q1', 'q2']);
 	videos = false;
 	await notifier.scan();
-	assert.equal(JSON.stringify(sent[0].components).includes('Watch Promo'), false);
 
 	writeWithVideo(['q1', 'q2', 'q3']);
 	videos = true;
 	await notifier.scan();
-	assert.equal(JSON.stringify(sent[1].components).includes('Watch Promo'), true);
+
+	assert.equal(sent.length, 2);
+	for (const payload of sent) {
+		const buttons = JSON.stringify(payload.components);
+		assert.ok(buttons.includes('▶ Start'));
+		assert.ok(buttons.includes('🔗 View Quest'));
+		assert.ok(!buttons.includes('Watch Promo'));
+	}
 });
 
 // --------------------------------------------------- public panel (part 4)

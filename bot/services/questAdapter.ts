@@ -9,6 +9,7 @@ import {
 	QuestView,
 } from '../models/quest';
 import { QuestEligibility } from '../models/enums';
+import { verifiedQuestUrl } from '../ui/embeds';
 import { verifiedMediaUrl } from '../utils/media';
 
 /**
@@ -64,6 +65,9 @@ function buildRewards(quest: Quest): QuestRewardView[] {
 		redemptionLink: reward.redemption_link ?? null,
 		instructions:
 			reward.messages?.redemption_instructions_by_platform?.['0'] ?? null,
+		skuId: reward.sku_id ?? null,
+		imageUrl: verifiedMediaUrl(reward.asset ?? null, 'image'),
+		premiumOrbs: reward.quantity ?? null,
 	}));
 }
 
@@ -121,6 +125,10 @@ export function toQuestView(
 			quest.config?.messages?.quest_name?.trim() || quest.id,
 		applicationId: quest.config?.application?.id ?? null,
 		applicationName: quest.config?.application?.name ?? null,
+		applicationLink: verifiedQuestUrl({
+			ctaLink: quest.config?.application?.link ?? null,
+		}),
+		features: (quest.config?.features as number | number[] | null) ?? null,
 		gameTitle: quest.config?.messages?.game_title ?? null,
 		publisher: quest.config?.messages?.game_publisher ?? null,
 		contentType: Array.isArray(targeted)

@@ -9,7 +9,7 @@ import {
 } from '../bot/ui/components';
 import {
 	membershipRequiredEmbed,
-	questAnnouncementEmbed,
+	questAnnouncementEmbeds,
 	verifiedInviteUrl,
 } from '../bot/ui/embeds';
 import { QuestEligibility } from '../bot/models/enums';
@@ -26,6 +26,8 @@ function detail(overrides: Partial<QuestDetail> = {}): QuestDetail {
 		name: 'Media Quest',
 		applicationId: null,
 		applicationName: null,
+		applicationLink: null,
+		features: null,
 		gameTitle: 'Game',
 		publisher: null,
 		contentType: 0,
@@ -96,7 +98,7 @@ test('promo media comes only from the official catalogue fields', () => {
 	assert.equal(media.thumbnailUrl, 'https://cdn.discordapp.com/assets/thumb.jpg');
 });
 
-test('a third-party promo url is dropped and the embed still renders', () => {
+test('a third-party promo url is dropped and the panel still renders', () => {
 	const quest = questWithMedia({
 		assets: {
 			hero: 'https://attacker.example/banner.png',
@@ -107,34 +109,28 @@ test('a third-party promo url is dropped and the embed still renders', () => {
 	const media = mediaFromQuest(quest);
 	assert.equal(media.videoUrl, null);
 
-	const embed = questAnnouncementEmbed(detail(), { nonce: 'nonce-1' });
-	const json = embed.toJSON() as {
-		footer?: { text?: string };
-		fields?: { name: string; value: string }[];
-	};
-	assert.ok(json.footer?.text?.includes('Quest Completer'));
-	assert.ok(json.footer?.text?.includes('ref nonce-1'));
-	assert.ok(
-		json.fields?.some((field) => field.name === 'Media'),
-		'neutral fallback should explain that no media was published',
-	);
+	const embeds = questAnnouncementEmbeds(detail(), { nonce: 'nonce-1' });
+	const header = embeds[0].toJSON() as { description?: string; image?: unknown };
+	const details = embeds[1].toJSON() as { footer?: { text?: string } };
+	assert.equal(header.image, undefined);
+	assert.ok(header.description?.includes('No official banner'));
+	assert.ok(details.footer?.text?.includes('Quest Completer'));
+	assert.ok(details.footer?.text?.includes('ref nonce-1'));
 
-	const row = buildAnnouncementRow(detail(), { videosEnabled: false });
-	assert.ok(!JSON.stringify(row.toJSON()).includes('Watch Promo'));
+	assert.equal(
+		buildAnnouncementRow(detail(), { videosEnabled: false }),
+		null,
+	);
 });
 
-test('a verified video becomes a button and a field', () => {
+test('a promo video never becomes a fake button', () => {
 	const url = 'https://cdn.discordapp.com/assets/promo.mp4';
-	const embed = questAnnouncementEmbed(
+	const embeds = questAnnouncementEmbeds(
 		detail({ videoUrl: url, imageUrl: null }),
 	);
-	const json = embed.toJSON() as {
-		fields?: { name: string; value: string }[];
-	};
-	assert.ok(json.fields?.some((field) => field.value.includes(url)));
+	assert.ok(!JSON.stringify(embeds).includes('Watch Promo'));
 
-	const row = buildAnnouncementRow(detail({ videoUrl: url }));
-	assert.ok(JSON.stringify(row.toJSON()).includes('Watch Promo'));
+	assert.equal(buildAnnouncementRow(detail({ videoUrl: url })), null);
 });
 
 test('membership denial only links to verified Discord invites', () => {

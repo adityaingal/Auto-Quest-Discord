@@ -11,6 +11,12 @@ export type QuestRewardView = {
 	orbQuantity: number | null;
 	redemptionLink: string | null;
 	instructions: string | null;
+	/** Published SKU id - shown only when Discord supplied one. */
+	skuId?: string | null;
+	/** Validated official reward image, when the asset is an image. */
+	imageUrl?: string | null;
+	/** Published fractional-premium amount, when the reward has one. */
+	premiumOrbs?: number | null;
 };
 
 export type QuestProgressView = {
@@ -27,6 +33,10 @@ export type QuestView = {
 	name: string;
 	applicationId: string | null;
 	applicationName: string | null;
+	/** Verified https application destination, when Discord published one. */
+	applicationLink: string | null;
+	/** Published feature flags (bitmask or list). Null when omitted. */
+	features: number | number[] | null;
 	gameTitle: string | null;
 	publisher: string | null;
 	contentType: number | null;

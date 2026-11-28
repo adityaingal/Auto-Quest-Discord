@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { Client } from 'discord.js';
+import {
+	Client,
+	type ActionRowBuilder,
+	type ButtonBuilder,
+	type EmbedBuilder,
+} from 'discord.js';
 import { Repositories, AnnouncementRow } from '../database/repositories';
 import { CatalogProvider } from '../integrations/catalogProvider';
 import { QuestDetail } from '../models/quest';
 import {
-	questAnnouncementEmbed,
+	questAnnouncementEmbeds,
 	type AnnouncementMediaOptions,
 } from '../ui/embeds';
 import { buildAnnouncementRow } from '../ui/components';
@@ -16,8 +21,8 @@ import type { RuntimeSettings } from './runtimeSettings';
  * the tests can drive the whole detection/dedupe flow without Discord.
  */
 export type AnnouncementPayload = {
-	embeds: ReturnType<typeof questAnnouncementEmbed>[];
-	components: ReturnType<typeof buildAnnouncementRow>[];
+	embeds: EmbedBuilder[];
+	components: ActionRowBuilder<ButtonBuilder>[];
 };
 
 export type AnnouncementSender = (
@@ -390,7 +395,8 @@ export class PublicQuestNotifier {
 
 			if (
 				footers.includes(nonce) ||
-				footers.includes(`Quest ID ${questId}`)
+				footers.includes(`Quest ID ${questId}`) ||
+				footers.includes(`Quest ID: ${questId}`)
 			) {
 				return { messageId: message.id, channelId };
 			}
@@ -411,9 +417,10 @@ export class PublicQuestNotifier {
 			nonce,
 		};
 
+		const row = buildAnnouncementRow(quest, media);
 		const payload: AnnouncementPayload = {
-			embeds: [questAnnouncementEmbed(quest, media)],
-			components: [buildAnnouncementRow(quest, media)],
+			embeds: questAnnouncementEmbeds(quest, media),
+			components: row ? [row] : [],
 		};
 
 		const { sender, client } = this.options;

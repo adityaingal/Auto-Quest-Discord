@@ -35,6 +35,8 @@ function questStub() {
 		name: 'Test Quest',
 		applicationId: 'app-1',
 		applicationName: 'Game',
+		applicationLink: null,
+		features: 3,
 		gameTitle: 'Game',
 		publisher: 'Publisher',
 		contentType: 11,
