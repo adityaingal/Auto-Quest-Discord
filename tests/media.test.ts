@@ -9,7 +9,7 @@ import {
 } from '../bot/ui/components';
 import {
 	membershipRequiredEmbed,
-	questAnnouncementEmbeds,
+	questAnnouncementEmbed,
 	verifiedInviteUrl,
 } from '../bot/ui/embeds';
 import { QuestEligibility } from '../bot/models/enums';
@@ -109,13 +109,15 @@ test('a third-party promo url is dropped and the panel still renders', () => {
 	const media = mediaFromQuest(quest);
 	assert.equal(media.videoUrl, null);
 
-	const embeds = questAnnouncementEmbeds(detail(), { nonce: 'nonce-1' });
-	const header = embeds[0].toJSON() as { description?: string; image?: unknown };
-	const details = embeds[1].toJSON() as { footer?: { text?: string } };
-	assert.equal(header.image, undefined);
-	assert.ok(header.description?.includes('No official banner'));
-	assert.ok(details.footer?.text?.includes('Quest Completer'));
-	assert.ok(details.footer?.text?.includes('ref nonce-1'));
+	const embed = questAnnouncementEmbed(detail(), { nonce: 'nonce-1' }).toJSON() as {
+		description?: string;
+		image?: unknown;
+		footer?: { text?: string };
+	};
+	assert.equal(embed.image, undefined);
+	assert.ok(embed.description?.includes('No official banner'));
+	assert.ok(embed.footer?.text?.includes('Quest Completer'));
+	assert.ok(embed.footer?.text?.includes('ref nonce-1'));
 
 	const row = buildAnnouncementRow(detail(), { videosEnabled: false });
 	const buttons = row?.toJSON() as {
@@ -130,10 +132,10 @@ test('a third-party promo url is dropped and the panel still renders', () => {
 
 test('a promo video never becomes a fake button', () => {
 	const url = 'https://cdn.discordapp.com/assets/promo.mp4';
-	const embeds = questAnnouncementEmbeds(
+	const embed = questAnnouncementEmbed(
 		detail({ videoUrl: url, imageUrl: null }),
 	);
-	assert.ok(!JSON.stringify(embeds).includes('Watch Promo'));
+	assert.ok(!JSON.stringify(embed.toJSON()).includes('Watch Promo'));
 
 	const row = buildAnnouncementRow(detail({ videoUrl: url }));
 	const buttons = row?.toJSON() as {

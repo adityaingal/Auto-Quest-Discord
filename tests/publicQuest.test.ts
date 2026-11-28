@@ -31,7 +31,7 @@ import {
 } from '../bot/ui/panel';
 import {
 	announcementStatus,
-	questAnnouncementEmbeds,
+	questAnnouncementEmbed,
 	verifiedQuestUrl,
 	checkProgressEmbed,
 } from '../bot/ui/embeds';
@@ -230,24 +230,27 @@ test('the redesigned announcement carries the facts and no private data', async 
 	const detail = await provider.require('ann-1');
 	rmSync(dir, { recursive: true, force: true });
 
-	const embeds = questAnnouncementEmbeds(detail, { nonce: 'nonce-1' });
-	const header = embeds[0].toJSON() as {
+	const embed = questAnnouncementEmbed(detail, { nonce: 'nonce-1' }).toJSON() as {
 		title?: string;
 		description?: string;
 		image?: { url?: string };
+		thumbnail?: { url?: string };
 		url?: string;
 		color?: number;
-	};
-	const body = embeds[1].toJSON() as {
-		description?: string;
 		footer?: { text?: string };
 	};
-	const text = JSON.stringify(embeds.map((embed) => embed.toJSON()));
+	const text = JSON.stringify(embed);
 
-	assert.equal(header.title, 'New Quest Available!');
-	assert.equal(header.color, COLORS.primary);
-	assert.equal(header.url, 'https://canary.discord.com/quests/ann-1');
-	assert.ok(header.image?.url?.includes('assets/hero.png'));
+	assert.equal(embed.title, 'New Quest Available!');
+	assert.equal(embed.color, COLORS.primary);
+	assert.equal(embed.url, 'https://canary.discord.com/quests/ann-1');
+	assert.ok(embed.image?.url?.includes('assets/hero.png'));
+	assert.equal(
+		(embed.description?.match(/🟢 Available|🔵 Upcoming|🔴 Expired|⚫ Unavailable/g) ?? [])
+			.length,
+		1,
+		'the status must appear exactly once',
+	);
 
 	for (const marker of [
 		'Quest Info',
@@ -265,12 +268,18 @@ test('the redesigned announcement carries the facts and no private data', async 
 		'🎟️ SKU ID: `sku-1`',
 		'🏷️ Name: 700 Orbs',
 		'💎 Orbs Amount: 700',
-		'Quest ID: `ann-1`',
 	]) {
 		assert.ok(text.includes(marker), `missing marker: ${marker}`);
 	}
-	assert.ok(body.footer?.text?.includes('Quest ID: ann-1'));
-	assert.ok(body.footer?.text?.includes('ref nonce-1'));
+	assert.equal(
+		(embed.description?.match(/━━━━━━━━━━━━━━━━━━/g) ?? []).length,
+		3,
+		'the status, Quest Info, Tasks and Rewards need consistent separators',
+	);
+	assert.ok(!embed.description?.includes('\n\n'), 'no empty lines');
+	assert.ok(embed.footer?.text?.includes('Quest ID: ann-1'));
+	assert.ok(embed.footer?.text?.includes('source: catalogue'));
+	assert.ok(embed.footer?.text?.includes('ref nonce-1'));
 
 	// Nothing account or user specific may leak into a public message.
 	assert.ok(!text.includes('user_id'));
@@ -314,22 +323,35 @@ test('missing banner, rewards and tasks are handled without invented facts', () 
 		taskTypes: [],
 	};
 
-	const embeds = questAnnouncementEmbeds(bare, { fallback: 'neutral' });
-	const header = embeds[0].toJSON() as {
+	const embed = questAnnouncementEmbed(bare, { fallback: 'neutral' }).toJSON() as {
 		image?: unknown;
-		description?: string;
-	};
-	const body = embeds[1].toJSON() as {
-		description?: string;
 		thumbnail?: unknown;
+		description?: string;
 	};
 
-	assert.equal(header.image, undefined);
-	assert.ok(header.description?.includes('No official banner'));
-	assert.equal(body.thumbnail, undefined);
-	assert.ok(body.description?.includes('No tasks were published'));
-	assert.ok(body.description?.includes('No reward was advertised'));
-	assert.ok(!body.description?.includes('unknown reward'));
+	assert.equal(embed.image, undefined);
+	assert.ok(embed.description?.includes('No official banner'));
+	assert.equal(embed.thumbnail, undefined);
+	assert.ok(embed.description?.includes('No tasks were published'));
+	assert.ok(embed.description?.includes('No reward was advertised'));
+	assert.ok(!embed.description?.includes('unknown reward'));
+});
+
+test('a reward without an icon stays in the text section', () => {
+	const detail = toQuestViewFromPayload(shape('no-reward-icon')) as QuestDetail;
+	const noIcon: QuestDetail = {
+		...detail,
+		rewards: detail.rewards.map((reward) => ({ ...reward, imageUrl: null })),
+	};
+
+	const embed = questAnnouncementEmbed(noIcon).toJSON() as {
+		thumbnail?: unknown;
+		description?: string;
+	};
+	assert.equal(embed.thumbnail, undefined);
+	assert.ok(embed.description?.includes('🏆 Reward Type: Discord Orbs'));
+	assert.ok(embed.description?.includes('🎟️ SKU ID: `sku-1`'));
+	assert.ok(!embed.description?.includes('\n\n'));
 });
 
 test('multiple published tasks are rendered dynamically', () => {
@@ -343,22 +365,22 @@ test('multiple published tasks are rendered dynamically', () => {
 		],
 	};
 
-	const body = questAnnouncementEmbeds(multi)[1].toJSON() as {
+	const embed = questAnnouncementEmbed(multi).toJSON() as {
 		description?: string;
 	};
-	assert.ok(body.description?.includes('• Play on Desktop 🖥️ for 15 minutes'));
-	assert.ok(body.description?.includes('• Play on Xbox 🎮 for 15 minutes'));
-	assert.ok(body.description?.includes('• Play on PlayStation 🎮 for 15 minutes'));
+	assert.ok(embed.description?.includes('• Play on Desktop 🖥️ for 15 minutes'));
+	assert.ok(embed.description?.includes('• Play on Xbox 🎮 for 15 minutes'));
+	assert.ok(embed.description?.includes('• Play on PlayStation 🎮 for 15 minutes'));
 });
 
 test('a published feature list is reported as a count', () => {
 	const detail = toQuestViewFromPayload(shape('features')) as QuestDetail;
 	const listed: QuestDetail = { ...detail, features: [3, 9, 13] };
 
-	const body = questAnnouncementEmbeds(listed)[1].toJSON() as {
+	const embed = questAnnouncementEmbed(listed).toJSON() as {
 		description?: string;
 	};
-	assert.ok(body.description?.includes('✨ Features: 3'));
+	assert.ok(embed.description?.includes('✨ Features: 3'));
 });
 
 test('expired and upcoming quests use the right status and buttons', () => {
@@ -380,28 +402,28 @@ test('expired and upcoming quests use the right status and buttons', () => {
 	) as QuestDetail;
 	assert.equal(announcementStatus(completed), 'available');
 	assert.ok(
-		!JSON.stringify(questAnnouncementEmbeds(completed)).includes('Completed'),
+		!JSON.stringify(questAnnouncementEmbed(completed).toJSON()).includes('Completed'),
 		'user_status from the catalogue snapshot must not appear publicly',
 	);
 
-	const expiredHeader = questAnnouncementEmbeds(expired)[0].toJSON() as {
+	const expiredEmbed = questAnnouncementEmbed(expired).toJSON() as {
 		color?: number;
 		description?: string;
 	};
-	const upcomingHeader = questAnnouncementEmbeds(upcoming)[0].toJSON() as {
+	const upcomingEmbed = questAnnouncementEmbed(upcoming).toJSON() as {
 		color?: number;
 		description?: string;
 	};
-	const unavailableHeader = questAnnouncementEmbeds(unavailable)[0].toJSON() as {
+	const unavailableEmbed = questAnnouncementEmbed(unavailable).toJSON() as {
 		color?: number;
 		description?: string;
 	};
-	assert.equal(expiredHeader.color, COLORS.danger);
-	assert.ok(expiredHeader.description?.includes('🔴 Expired'));
-	assert.equal(upcomingHeader.color, COLORS.info);
-	assert.ok(upcomingHeader.description?.includes('🔵 Upcoming'));
-	assert.equal(unavailableHeader.color, COLORS.neutral);
-	assert.ok(unavailableHeader.description?.includes('⚫ Unavailable'));
+	assert.equal(expiredEmbed.color, COLORS.danger);
+	assert.ok(expiredEmbed.description?.includes('🔴 Expired'));
+	assert.equal(upcomingEmbed.color, COLORS.info);
+	assert.ok(upcomingEmbed.description?.includes('🔵 Upcoming'));
+	assert.equal(unavailableEmbed.color, COLORS.neutral);
+	assert.ok(unavailableEmbed.description?.includes('⚫ Unavailable'));
 
 	const expiredRow = buildAnnouncementRow(expired)?.toJSON() as {
 		components: { label?: string }[];
@@ -425,16 +447,15 @@ test('oversized catalogue values stay within Discord embed limits', () => {
 		rewards: [{ ...detail.rewards[0], name: huge, skuId: huge }],
 	};
 
-	const embeds = questAnnouncementEmbeds(long, { nonce: huge });
-	const header = embeds[0].toJSON() as { title?: string };
-	const body = embeds[1].toJSON() as {
+	const embed = questAnnouncementEmbed(long, { nonce: huge }).toJSON() as {
+		title?: string;
 		description?: string;
 		footer?: { text?: string };
 	};
 
-	assert.ok((header.title?.length ?? 0) <= 256);
-	assert.ok((body.description?.length ?? 0) <= 4096);
-	assert.ok((body.footer?.text?.length ?? 0) <= 2048);
+	assert.ok((embed.title?.length ?? 0) <= 256);
+	assert.ok((embed.description?.length ?? 0) <= 4096);
+	assert.ok((embed.footer?.text?.length ?? 0) <= 2048);
 });
 
 test('official Canary URLs are generated per quest and validated', () => {
@@ -454,7 +475,7 @@ test('the reference URL is used only for its own quest', () => {
 	const detail = toQuestViewFromPayload(
 		shape('1439764528715010058'),
 	) as QuestDetail;
-	const header = questAnnouncementEmbeds(detail)[0].toJSON() as {
+	const embed = questAnnouncementEmbed(detail).toJSON() as {
 		url?: string;
 	};
 	const buttons = buildAnnouncementRow(detail)?.toJSON() as {
@@ -465,10 +486,10 @@ test('the reference URL is used only for its own quest', () => {
 	)?.url;
 
 	assert.equal(
-		header.url,
+		embed.url,
 		'https://canary.discord.com/quests/1439764528715010058',
 	);
-	assert.equal(viewUrl, header.url);
+	assert.equal(viewUrl, embed.url);
 	assert.notEqual(viewUrl, REFERENCE_QUEST_URL);
 });
 
@@ -476,7 +497,7 @@ test('the specific quest opens the supplied Canary URL', () => {
 	const detail = toQuestViewFromPayload(
 		shape('1564712834909077515'),
 	) as QuestDetail;
-	const header = questAnnouncementEmbeds(detail)[0].toJSON() as {
+	const embed = questAnnouncementEmbed(detail).toJSON() as {
 		url?: string;
 	};
 	const buttons = buildAnnouncementRow(detail)?.toJSON() as {
@@ -486,7 +507,7 @@ test('the specific quest opens the supplied Canary URL', () => {
 		(component) => component.label === '🔗 View Quest',
 	)?.url;
 
-	assert.equal(header.url, REFERENCE_QUEST_URL);
+	assert.equal(embed.url, REFERENCE_QUEST_URL);
 	assert.equal(viewUrl, REFERENCE_QUEST_URL);
 });
 
@@ -577,6 +598,11 @@ test('a newly discovered quest is announced exactly once', async (t) => {
 	assert.equal(discovered.discovered, 1);
 	assert.equal(discovered.announced, 1);
 	assert.equal(sent.length, 1);
+	assert.equal(sent[0].embeds.length, 1, 'one announcement must be one embed');
+	assert.equal(
+		sent[0].embeds[0].toJSON().title,
+		'New Quest Available!',
+	);
 
 	const row = repositories.getAnnouncement('brand-new');
 	assert.equal(row?.announcement_status, 'announced');

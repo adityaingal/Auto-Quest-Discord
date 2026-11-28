@@ -681,12 +681,21 @@ export function announcementStatus(
 	return 'available';
 }
 
-function announcementDescription(quest: QuestDetail): string {
+function announcementDescription(
+	quest: QuestDetail,
+	options: AnnouncementMediaOptions = {},
+): string {
+	const status = announcementStatus(quest);
+	const noBanner =
+		options.fallback !== 'omit' &&
+		options.imagesEnabled !== false &&
+		!announcementImage(quest, options);
 	const lines: string[] = [
-		ANNOUNCEMENT_STATUS_LABEL[announcementStatus(quest)],
-		'',
+		ANNOUNCEMENT_STATUS_LABEL[status],
+		...(noBanner
+			? ['No official banner was published for this quest.']
+			: []),
 		SECTION_DIVIDER,
-		'',
 		'**Quest Info**',
 	];
 
@@ -708,7 +717,7 @@ function announcementDescription(quest: QuestDetail): string {
 	].filter((row): row is string => Boolean(row));
 
 	lines.push(...infoRows);
-	lines.push('', SECTION_DIVIDER, '', '**Tasks**');
+	lines.push(SECTION_DIVIDER, '**Tasks**');
 
 	if (quest.tasks.length > 0) {
 		lines.push(...quest.tasks.map(taskLine));
@@ -716,22 +725,19 @@ function announcementDescription(quest: QuestDetail): string {
 		lines.push('• No tasks were published for this quest.');
 	}
 
-	lines.push('', SECTION_DIVIDER, '', '**Rewards**');
+	lines.push(SECTION_DIVIDER, '**Rewards**');
 
 	if (quest.rewards.length > 0) {
 		const visible = quest.rewards.slice(0, 5);
 		visible.forEach((reward, index) => {
 			lines.push(...rewardRows(reward, index, quest.rewards.length));
-			if (index < visible.length - 1) lines.push('');
 		});
 		if (quest.rewards.length > visible.length) {
-			lines.push('', `• +${quest.rewards.length - visible.length} more rewards published`);
+			lines.push(`• +${quest.rewards.length - visible.length} more rewards published`);
 		}
 	} else {
 		lines.push('• No reward was advertised for this quest.');
 	}
-
-	lines.push('', SECTION_DIVIDER, '', `Quest ID: \`${quest.id}\``);
 
 	return fitText(lines.join('\n'), 4096);
 }
@@ -741,6 +747,7 @@ function announcementFooter(quest: QuestDetail, nonce?: string): string {
 		[
 			ANNOUNCEMENT_BRAND,
 			`Quest ID: ${quest.id}`,
+			`source: ${quest.source}`,
 			nonce ? `ref ${nonce}` : null,
 		]
 			.filter(Boolean)
@@ -763,45 +770,11 @@ function announcementRewardImage(quest: QuestDetail): string | null {
 }
 
 /**
- * The public "new quest" message. Two embeds keep the official banner
- * directly under the title while the sections stay readable underneath.
- * It only carries catalogue data - never a token, account or user progress.
+ * The public "new quest" message: one embed, one status indicator, compact
+ * sections, official banner and reward thumbnail placed by Discord's native
+ * embed layout. It only carries catalogue data - never a token, account or
+ * user progress.
  */
-export function questAnnouncementEmbeds(
-	quest: QuestDetail,
-	options: AnnouncementMediaOptions = {},
-): EmbedBuilder[] {
-	const status = announcementStatus(quest);
-	const color = ANNOUNCEMENT_STATUS_COLOR[status];
-	const url = officialQuestUrl(quest.id);
-	const image = announcementImage(quest, options);
-	const rewardImage = announcementRewardImage(quest);
-
-	const header = new EmbedBuilder()
-		.setColor(color)
-		.setTitle(fitText('New Quest Available!', 256))
-		.setDescription(
-			options.fallback !== 'omit' && options.imagesEnabled !== false && !image
-				? `${ANNOUNCEMENT_STATUS_LABEL[status]}\nNo official banner was published for this quest.`
-				: ANNOUNCEMENT_STATUS_LABEL[status],
-		)
-		.setTimestamp();
-
-	if (url) header.setURL(url);
-	if (image) header.setImage(image);
-
-	const details = new EmbedBuilder()
-		.setColor(color)
-		.setDescription(announcementDescription(quest))
-		.setFooter({ text: announcementFooter(quest, options.nonce) })
-		.setTimestamp();
-
-	if (rewardImage) details.setThumbnail(rewardImage);
-
-	return [header, details];
-}
-
-/** Single-embed compatibility renderer for callers outside the notifier. */
 export function questAnnouncementEmbed(
 	quest: QuestDetail,
 	options: AnnouncementMediaOptions = {},
@@ -810,18 +783,18 @@ export function questAnnouncementEmbed(
 	const embed = new EmbedBuilder()
 		.setColor(ANNOUNCEMENT_STATUS_COLOR[status])
 		.setTitle(fitText('New Quest Available!', 256))
-		.setDescription(announcementDescription(quest))
+		.setDescription(announcementDescription(quest, options))
 		.setFooter({ text: announcementFooter(quest, options.nonce) })
 		.setTimestamp();
+
+	const url = officialQuestUrl(quest.id);
+	if (url) embed.setURL(url);
 
 	const image = announcementImage(quest, options);
 	if (image) embed.setImage(image);
 
 	const rewardImage = announcementRewardImage(quest);
 	if (rewardImage) embed.setThumbnail(rewardImage);
-
-	const url = officialQuestUrl(quest.id);
-	if (url) embed.setURL(url);
 
 	return embed;
 }

@@ -9,7 +9,7 @@ import { Repositories, AnnouncementRow } from '../database/repositories';
 import { CatalogProvider } from '../integrations/catalogProvider';
 import { QuestDetail } from '../models/quest';
 import {
-	questAnnouncementEmbeds,
+	questAnnouncementEmbed,
 	type AnnouncementMediaOptions,
 } from '../ui/embeds';
 import { buildAnnouncementRow } from '../ui/components';
@@ -419,7 +419,7 @@ export class PublicQuestNotifier {
 
 		const row = buildAnnouncementRow(quest, media);
 		const payload: AnnouncementPayload = {
-			embeds: questAnnouncementEmbeds(quest, media),
+			embeds: [questAnnouncementEmbed(quest, media)],
 			components: row ? [row] : [],
 		};
 
