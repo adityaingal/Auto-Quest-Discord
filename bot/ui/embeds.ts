@@ -743,11 +743,17 @@ function announcementDescription(
 }
 
 function announcementFooter(quest: QuestDetail, nonce?: string): string {
+	// A user-session source can carry an account label. Public messages only
+	// say that the quest came from a live session, never from which account.
+	const source = quest.source.startsWith('user-session')
+		? 'live-session'
+		: quest.source;
+
 	return fitText(
 		[
 			ANNOUNCEMENT_BRAND,
 			`Quest ID: ${quest.id}`,
-			`source: ${quest.source}`,
+			`source: ${source}`,
 			nonce ? `ref ${nonce}` : null,
 		]
 			.filter(Boolean)

@@ -17,6 +17,7 @@ import { AutoService, SessionEntry } from './autoService';
 import { RoomService } from './roomService';
 import { Notifier } from './notifier';
 import { PublicQuestNotifier } from './publicQuestNotifier';
+import { createPublicQuestSource } from './publicQuestSource';
 import { MembershipService } from './membershipService';
 import { WebhookBackupService } from './webhookBackupService';
 import { readRuntimeSettings } from './runtimeSettings';
@@ -45,7 +46,7 @@ export type Services = {
 	roomService: RoomService;
 	autoService: AutoService;
 	notifier: Notifier;
-	/** Detects new catalogue quests and announces them in public. */
+	/** Detects new catalogue and live-session quests in public. */
 	publicQuestNotifier: PublicQuestNotifier;
 	/** Mandatory guild membership check for DM commands. */
 	membershipService: MembershipService;
@@ -262,10 +263,18 @@ export function createServices(
 	});
 
 	// Public new-quest announcements: after every catalogue refresh the
-	// notifier looks for quests it has never seen before.
+	// notifier looks for quests it has never seen before. Valid linked
+	// sessions contribute newer quests; account details never leave this
+	// source adapter.
+	const publicQuestSource = createPublicQuestSource({
+		catalog,
+		autoService,
+		scope: scopeFor(config.ownerIds[0] ?? 'operator'),
+	});
 	const publicQuestNotifier = new PublicQuestNotifier({
 		repositories,
 		catalog,
+		source: publicQuestSource,
 		channelId: config.publicQuestChannelId,
 		client,
 		getSettings,

@@ -7,6 +7,10 @@ import {
 } from 'discord.js';
 import { Repositories, AnnouncementRow } from '../database/repositories';
 import { CatalogProvider } from '../integrations/catalogProvider';
+import {
+	catalogueQuestSource,
+	type PublicQuestSource,
+} from './publicQuestSource';
 import { QuestDetail } from '../models/quest';
 import {
 	questAnnouncementEmbed,
@@ -58,6 +62,8 @@ type LiveSettings = Pick<
 export type PublicQuestNotifierOptions = {
 	repositories: Repositories;
 	catalog: CatalogProvider;
+	/** Optional live-session merge. Defaults to the catalogue-only source. */
+	source?: PublicQuestSource;
 	/** PUBLIC_QUEST_CHANNEL_ID - null disables posting, not tracking. */
 	channelId: string | null;
 	client?: Client;
@@ -79,9 +85,10 @@ export type PublicQuestNotifierOptions = {
  * Announces newly discovered quests in a public Discord channel.
  *
  * Rules this implementation follows:
- * - The **authoritative catalogue** (`CatalogProvider`) is the only data
- *   source. Nothing private (accounts, tokens, progress, user ids) is ever
- *   part of an announcement.
+ * - The **catalogue** is the authoritative fallback. Valid linked sessions may
+ *   contribute newer quests through `PublicQuestSource`, but their account
+ *   names, user ids and progress are stripped. Nothing private (accounts,
+ *   tokens, progress, user ids) is ever part of an announcement.
  * - Every quest is tracked in the `quest_announcements` table (migration
  *   v9). The row - not memory - is the dedupe, so a restart never
  *   reposts an announcement that was already sent.
@@ -114,6 +121,10 @@ export class PublicQuestNotifier {
 		return this.options.getSettings
 			? { ...staticSettings, ...this.options.getSettings() }
 			: staticSettings;
+	}
+
+	private source(): PublicQuestSource {
+		return this.options.source ?? catalogueQuestSource(this.options.catalog);
 	}
 
 	/** True when monitoring is on and a public channel is configured. */
@@ -165,8 +176,8 @@ export class PublicQuestNotifier {
 	}
 
 	/**
-	 * Detects new quests in the catalogue and announces every quest that is
-	 * pending. Safe to call concurrently - overlapping scans are dropped.
+	 * Detects new catalogue or live-session quests and announces every quest
+	 * that is pending. Safe to call concurrently - overlapping scans are dropped.
 	 */
 	async scan(): Promise<ScanResult> {
 		if (this.scanning) {
@@ -182,7 +193,8 @@ export class PublicQuestNotifier {
 	}
 
 	private async scanOnce(): Promise<ScanResult> {
-		const { repositories, catalog } = this.options;
+		const { repositories } = this.options;
+		const source = this.source();
 		const settings = this.settings();
 		const canPost = Boolean(
 			settings.questMonitoringEnabled && settings.publicQuestChannelId,
@@ -192,14 +204,14 @@ export class PublicQuestNotifier {
 		// file, and a cached copy would hide them forever. A broken/partial
 		// file must not break the scan - the cached copy keeps serving.
 		try {
-			catalog.reload();
+			source.reload();
 		} catch (error) {
 			Logger.warn(
 				`Catalogue reload failed during a quest scan: ${(error as Error).message}`,
 			);
 		}
 
-		const quests = await catalog.list();
+		const quests = await source.list();
 
 		// First run ever: seed a baseline so a fresh install (or a database
 		// that predates migration v9) does not flood the channel with every
@@ -211,7 +223,7 @@ export class PublicQuestNotifier {
 
 		for (const quest of quests) {
 			const existing = repositories.getAnnouncement(quest.id);
-			const detail = await catalog.require(quest.id);
+			const detail = await source.require(quest.id);
 
 			repositories.transaction(() => {
 				// Verified catalogue facts are persisted even for baseline
@@ -282,7 +294,7 @@ export class PublicQuestNotifier {
 		return { discovered, announced, failed, seeded: seeding };
 	}
 
-	/** Stores verified catalogue facts - never user or account data. */
+	/** Stores verified quest facts - never user or account data. */
 	private persistMetadata(detail: QuestDetail): void {
 		this.options.repositories.saveQuestMetadata({
 			quest_id: detail.id,
@@ -316,7 +328,7 @@ export class PublicQuestNotifier {
 		}
 
 		try {
-			const detail = await this.options.catalog.require(row.quest_id);
+			const detail = await this.source().require(row.quest_id);
 
 			// If the message went out but the DB write failed, the nonce (or
 			// the legacy quest id) is found in channel history. No repost.

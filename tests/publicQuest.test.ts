@@ -17,8 +17,14 @@ import { ProgressService } from '../bot/services/progressService';
 import { RewardService } from '../bot/services/rewardService';
 import {
 	resolveEligibility,
+	toQuestDetail,
 	toQuestViewFromPayload,
 } from '../bot/services/questAdapter';
+import {
+	createPublicQuestSource,
+	LIVE_QUEST_SOURCE,
+} from '../bot/services/publicQuestSource';
+import type { AutoService } from '../bot/services/autoService';
 import { Quest } from '../src/quest';
 import { QuestEligibility } from '../bot/models/enums';
 import type { QuestDetail } from '../bot/models/quest';
@@ -456,6 +462,106 @@ test('oversized catalogue values stay within Discord embed limits', () => {
 	assert.ok((embed.title?.length ?? 0) <= 256);
 	assert.ok((embed.description?.length ?? 0) <= 4096);
 	assert.ok((embed.footer?.text?.length ?? 0) <= 2048);
+});
+
+test('live session account labels never reach the public footer', () => {
+	const detail = toQuestDetail(
+		Quest.create(shape('live-2')),
+		'user-session (private-account)',
+		true,
+	);
+	const embed = questAnnouncementEmbed(detail).toJSON() as {
+		footer?: { text?: string };
+	};
+
+	assert.ok(embed.footer?.text?.includes(`source: ${LIVE_QUEST_SOURCE}`));
+	assert.ok(!embed.footer?.text?.includes('private-account'));
+});
+
+test('a valid live quest is announced with no account details', async (t) => {
+	const { catalog } = tempCatalogue(t, ['q1']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	let liveQuests: unknown[] = [];
+	const auto = {
+		listAllLiveQuests: async () => [
+			{
+				account: 'private-account',
+				quests: liveQuests as never,
+				error: null,
+			},
+		],
+	} as unknown as AutoService;
+	const source = createPublicQuestSource({
+		catalog,
+		autoService: auto,
+		scope: SCOPE,
+	});
+	const sent: AnnouncementPayload[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		source,
+		channelId: 'channel-1',
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: `msg-${sent.length}`, channelId: 'channel-1' };
+		},
+	});
+
+	await notifier.scan(); // baseline: only the catalogue quest
+	liveQuests = [shape('live-1')];
+	const result = await notifier.scan();
+
+	assert.equal(result.announced, 1);
+	assert.equal(sent.length, 1);
+	const embed = sent[0].embeds[0].toJSON() as {
+		description?: string;
+		footer?: { text?: string };
+	};
+	const text = JSON.stringify(embed);
+	assert.ok(embed.description?.includes('🟢 Available'));
+	assert.ok(embed.footer?.text?.includes(`source: ${LIVE_QUEST_SOURCE}`));
+	assert.ok(!text.includes('private-account'));
+	assert.ok(!text.includes('user_id'));
+	assert.ok(!text.includes('user_status'));
+	assert.equal(repositories.getAnnouncement('live-1')?.message_id, 'msg-1');
+});
+
+test('a live quest overrides an expired catalogue entry with the same id', async (t) => {
+	const { file, catalog } = tempCatalogue(t, []);
+	writeFileSync(
+		file,
+		JSON.stringify({ quests: [shape('same', { expiresAt: PAST })] }),
+	);
+	const auto = {
+		listAllLiveQuests: async () => [
+			{
+				account: 'private-account',
+				quests: [shape('same', { expiresAt: FUTURE })] as never,
+				error: null,
+			},
+		],
+	} as unknown as AutoService;
+	const source = createPublicQuestSource({
+		catalog,
+		autoService: auto,
+		scope: SCOPE,
+	});
+
+	const listed = await source.list();
+	const merged = listed.find((quest) => quest.id === 'same');
+	assert.ok(merged);
+	assert.equal(merged.expiresAt, FUTURE);
+
+	const embed = questAnnouncementEmbed(await source.require('same')).toJSON() as {
+		description?: string;
+	};
+	assert.ok(embed.description?.includes('🟢 Available'));
+	assert.ok(!embed.description?.includes('🔴 Expired'));
 });
 
 test('official Canary URLs are generated per quest and validated', () => {
