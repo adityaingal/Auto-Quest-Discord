@@ -38,6 +38,14 @@ export const DEFAULT_ACCOUNT_KEY = 'auto.default_account';
 export const PUBLIC_CATALOGUE_BASELINE_KEY =
 	'public_catalogue.baseline_v1';
 
+/**
+ * One-time repair for catalogues that were already baseline-seeded before
+ * available quests were posted. It makes currently available quests visible
+ * once without turning expired history into new posts.
+ */
+export const PUBLIC_CATALOGUE_AVAILABLE_CATCHUP_KEY =
+	'public_catalogue.available_catchup_v1';
+
 export type Services = {
 	config: Config;
 	database: Database;
@@ -286,6 +294,7 @@ export function createServices(
 		catalog,
 		source: publicQuestSource(catalog),
 		baselineConfigKey: PUBLIC_CATALOGUE_BASELINE_KEY,
+		availableCatchUpConfigKey: PUBLIC_CATALOGUE_AVAILABLE_CATCHUP_KEY,
 		channelId: config.publicQuestChannelId,
 		client,
 		getSettings,

@@ -44,8 +44,9 @@ Parts 1–11 of the repair & extension task. The plan this report follows is
 ## Parts 2–5 — New features
 
 - **`bot/services/publicQuestNotifier.ts`** (new) — periodic scan of the
-  documented public HTTPS catalogue: reloads every page, seeds a **baseline**
-  on the very first run (fresh installs don't flood the channel), records every
+  documented public HTTPS catalogue: reloads every page, baselines
+  expired/unavailable entries on the first run (fresh installs don't flood the
+  channel), announces the quests that are currently available, and records every
   later discovery as `pending`, posts the announcement embed, marks it
   `announced` with message+channel id. The **database row is the dedupe** →
   restarts never repost. 429/permission errors keep the row pending and defer
@@ -146,8 +147,10 @@ Updated: `tests/database.test.ts` (v9 table + upgrade-from-v8 test),
    TypeScript build needs dev dependencies).
 3. On first start migration v9 runs automatically (idempotent); existing data
    is untouched.
-4. The first scan seeds the baseline (no announcements for the existing
-   catalogue). Announcements begin with the first *new* quest after that.
+4. The first scan baselines expired/unavailable entries and announces the
+   quests that are publicly available at that moment. A one-time catch-up also
+   promotes available quests that an older build had already seeded as seen.
+   Later newly published quest ids are announced once.
 5. The persistent disk/database file carries `quest_announcements`, so
    restarts and deploys never repost.
 

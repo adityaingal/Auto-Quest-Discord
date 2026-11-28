@@ -642,6 +642,99 @@ test('the first scan seeds a baseline instead of announcing everything', async (
 	assert.equal(sent.length, 0, 'a second scan must not repost');
 });
 
+test('the first scan announces available quests but still baselines expired ones', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['expired', 'live']);
+	writeFileSync(
+		file,
+		JSON.stringify({
+			quests: [shape('expired', { expiresAt: PAST }), shape('live')],
+		}),
+	);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	const sent: AnnouncementPayload[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		baselineConfigKey: 'baseline',
+		availableCatchUpConfigKey: 'catchup',
+		channelId: 'channel-1',
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: `msg-${sent.length}`, channelId: 'channel-1' };
+		},
+	});
+
+	const first = await notifier.scan();
+	assert.equal(first.seeded, true);
+	assert.equal(first.announced, 1);
+	assert.equal(sent.length, 1);
+	assert.ok(JSON.stringify(sent[0].embeds[0].toJSON()).includes('Quest live'));
+	assert.equal(
+		repositories.getAnnouncement('expired')?.announcement_status,
+		'baseline',
+	);
+	assert.equal(
+		repositories.getAnnouncement('live')?.announcement_status,
+		'announced',
+	);
+	assert.ok(repositories.getConfig('catchup'));
+
+	const second = await notifier.scan();
+	assert.equal(second.announced, 0);
+	assert.equal(sent.length, 1, 'a catch-up must never repost');
+});
+
+test('already seeded available quests are promoted once', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['live', 'expired']);
+	writeFileSync(
+		file,
+		JSON.stringify({
+			quests: [shape('live'), shape('expired', { expiresAt: PAST })],
+		}),
+	);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+	repositories.setConfig('baseline', new Date().toISOString());
+	repositories.recordAnnouncementSeen('live', 'baseline');
+	repositories.recordAnnouncementSeen('expired', 'baseline');
+
+	const sent: AnnouncementPayload[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		baselineConfigKey: 'baseline',
+		availableCatchUpConfigKey: 'catchup',
+		channelId: 'channel-1',
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: `msg-${sent.length}`, channelId: 'channel-1' };
+		},
+	});
+
+	const first = await notifier.scan();
+	assert.equal(first.seeded, false);
+	assert.equal(first.announced, 1);
+	assert.equal(sent.length, 1);
+	assert.equal(
+		repositories.getAnnouncement('live')?.announcement_status,
+		'announced',
+	);
+	assert.equal(
+		repositories.getAnnouncement('expired')?.announcement_status,
+		'baseline',
+	);
+
+	const second = await notifier.scan();
+	assert.equal(second.announced, 0);
+	assert.equal(sent.length, 1, 'a promoted row must not be posted twice');
+});
+
 test('a newly discovered quest is announced exactly once', async (t) => {
 	const { file, catalog } = tempCatalogue(t, ['q1']);
 	const db = new Database(':memory:');

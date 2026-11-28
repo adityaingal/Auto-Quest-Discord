@@ -409,9 +409,12 @@ including `/room renew`, were removed.
 `bot/services/publicQuestNotifier.ts` re-reads the documented public HTTPS
 catalogue on a timer (`QUEST_MONITOR_INTERVAL_MINUTES`, 10 minutes in this
 deployment). It accumulates every page, honours ETag/304 and retries temporary
-failures with backoff or `Retry-After`. The first successful scan seeds a
-baseline so a fresh install does not flood the channel. Later new quest ids
-are announced once, using `quest_announcements` as the authoritative dedupe.
+failures with backoff or `Retry-After`. The first successful scan baselines
+expired/unavailable entries so a fresh install does not flood the channel. A
+one-time catch-up promotes baseline rows that are still publicly available,
+so an existing catalogue does not look like "no new quests". Later new quest
+ids are announced once, using `quest_announcements` as the authoritative
+dedupe.
 Before each send a random nonce is stored on the row and written into the
 embed footer; if the send succeeds but the database write fails, the next scan
 finds the message in channel history and reconciles instead of posting a

@@ -14,6 +14,7 @@ import {
 import { QuestDetail } from '../models/quest';
 import {
 	announcementFingerprint,
+	announcementStatus,
 	questAnnouncementEmbed,
 	type AnnouncementMediaOptions,
 } from '../ui/embeds';
@@ -83,6 +84,12 @@ export type PublicQuestNotifierOptions = {
 	 * announcements is not flooded when the public source is first enabled.
 	 */
 	baselineConfigKey?: string | null;
+	/**
+	 * One-time key that promotes quests already seeded as baseline but still
+	 * publicly available to pending. Existing catalogues would otherwise look
+	 * like "no new quests" on the first scan after enabling the monitor.
+	 */
+	availableCatchUpConfigKey?: string | null;
 	/** PUBLIC_QUEST_CHANNEL_ID - null disables posting, not tracking. */
 	channelId: string | null;
 	client?: Client;
@@ -109,9 +116,9 @@ export type PublicQuestNotifierOptions = {
  *   account label, progress or other private state is read or published.
  * - Every quest is tracked in `quest_announcements` (migration v9). The row,
  *   not memory, is the dedupe, so a restart never reposts an announcement.
- * - The first successful scan, or the first scan after the public source is
- *   enabled on an existing database, seeds a baseline. Only later arrivals
- *   are announced, exactly once per quest id.
+ * - The first successful scan baselines expired/unavailable entries. Publicly
+ *   available quests are announced once, and a one-time catch-up promotes any
+ *   available row that an older build had already seeded as baseline.
  * - A random nonce is stored before posting. If the send succeeds but the
  *   database write fails, the next scan reconciles by channel history.
  * - Published metadata changes edit the existing message. A null fingerprint
@@ -277,6 +284,11 @@ export class PublicQuestNotifier {
 			: repositories.countAnnouncements() === 0;
 		const seeding = needsBaseline;
 
+		const catchUpKey = this.options.availableCatchUpConfigKey ?? null;
+		const catchUpDue = catchUpKey
+			? !repositories.getConfig(catchUpKey)
+			: false;
+
 		let discovered = 0;
 		let alreadyAnnounced = 0;
 		let updated = 0;
@@ -301,6 +313,14 @@ export class PublicQuestNotifier {
 				continue;
 			}
 
+			// Published status only - never another account's user_status.
+			const publiclyAvailable =
+				announcementStatus(detail) === 'available';
+			const shouldAnnounce =
+				canPost && publiclyAvailable && (!seeding || catchUpDue);
+			let createdPending = false;
+			let promoted = false;
+
 			repositories.transaction(() => {
 				// Verified public facts are persisted even for baseline quests.
 				this.persistMetadata(detail);
@@ -308,18 +328,32 @@ export class PublicQuestNotifier {
 				if (!existing) {
 					repositories.recordAnnouncementSeen(
 						quest.id,
-						seeding || !canPost ? 'baseline' : 'pending',
+						shouldAnnounce ? 'pending' : 'baseline',
 					);
-					if (!seeding && canPost) {
-						discovered++;
-						discoveredIds.push(quest.id);
-					}
+					createdPending = shouldAnnounce;
 				} else {
 					// Only last_detected_at is bumped; status and message ids
-					// are preserved.
+					// are preserved unless the one-time catch-up promotes it.
 					repositories.recordAnnouncementSeen(quest.id, 'pending');
+					if (
+						catchUpDue &&
+						publiclyAvailable &&
+						existing.announcement_status === 'baseline' &&
+						!existing.message_id
+					) {
+						promoted = repositories.promoteBaselineAnnouncement(
+							quest.id,
+						);
+					}
 				}
 			});
+
+			if (createdPending || promoted) {
+				discovered++;
+				// Baseline and catch-up rows are old quests, not new arrivals:
+				// they must never trigger the auto-pilot.
+				if (!seeding && !promoted) discoveredIds.push(quest.id);
+			}
 
 			if (existing?.announcement_status === 'announced') {
 				alreadyAnnounced++;
@@ -337,6 +371,10 @@ export class PublicQuestNotifier {
 				baselineKey,
 				new Date().toISOString(),
 			);
+		}
+
+		if (catchUpDue && catchUpKey) {
+			repositories.setConfig(catchUpKey, new Date().toISOString());
 		}
 
 		let announced = 0;

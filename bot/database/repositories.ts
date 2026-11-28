@@ -590,6 +590,24 @@ export class Repositories {
 		);
 	}
 
+	/**
+	 * Promotes a baseline row that was never posted to pending. Used only by
+	 * the one-time available-quest catch-up, so an old baseline never turns
+	 * into a duplicate post.
+	 */
+	promoteBaselineAnnouncement(questId: string): boolean {
+		const result = this.db.run(
+			`UPDATE quest_announcements
+				SET announcement_status = 'pending', updated_at = datetime('now')
+			 WHERE quest_id = ?
+			   AND announcement_status = 'baseline'
+			   AND message_id IS NULL`,
+			questId,
+		);
+
+		return Number(result.changes ?? 0) > 0;
+	}
+
 	/** Marks a pending announcement as posted, with the message it created. */
 	markAnnouncementAnnounced(
 		questId: string,

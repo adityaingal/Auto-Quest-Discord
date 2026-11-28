@@ -153,11 +153,13 @@ without a Discord token, browser cookie or account data.
 A newly published quest id gets exactly one message: a single embed with the
 official banner, Quest Info, Tasks, Rewards, Quest ID, the Quest Completer
 footer, **View Quest** and **Start** when the catalogue published a verified
-link. The first successful scan seeds a baseline so enabling the monitor does
-not repost the entire catalogue. The permanent `quest_announcements` row is the
-dedupe, so restarts, duplicate scans and changed channels never repost an old
-quest. Published metadata changes edit that one message instead of posting a
-new one; old rows without a fingerprint are filled silently.
+link. The first successful scan baselines expired/unavailable entries so
+enabling the monitor does not repost the entire catalogue. A one-time catch-up
+posts the quests that are publicly available at that moment, even if an older
+build had already seeded them as seen. The permanent `quest_announcements` row
+is the dedupe, so restarts, duplicate scans and changed channels never repost
+an old quest. Published metadata changes edit that one message instead of
+posting a new one; old rows without a fingerprint are filled silently.
 
 Only published facts are read. Account labels, `user_status`, progress,
 completion and token fields from the catalogue are discarded before a quest
