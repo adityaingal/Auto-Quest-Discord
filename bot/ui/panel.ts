@@ -102,60 +102,6 @@ export const OWNER_COMMANDS: OwnerCommand[] = [
 		fields: [f('userId', 'User ID', '123456789012345678', { maxLength: 20 })],
 	},
 	{
-		id: 'room.create',
-		label: 'Room · Create',
-		description: 'Create a room',
-		fields: [
-			f('name', 'Room name', 'Main', { required: true }),
-			f('description', 'Description (optional)', 'Notes'),
-		],
-	},
-	{
-		id: 'room.search',
-		label: 'Room · Search',
-		description: 'Find a room by name',
-		fields: [f('query', 'Room name', 'Main', { required: true })],
-	},
-	{
-		id: 'room.list',
-		label: 'Room · List',
-		description: 'List your rooms',
-		fields: [],
-	},
-	{
-		id: 'room.add',
-		label: 'Room · Add',
-		description: 'Add an account to a room',
-		fields: [
-			f('room', 'Room name', 'Main', { required: true }),
-			f('token', 'User token', 'Token', {
-				required: true,
-				paragraph: true,
-			}),
-		],
-	},
-	{
-		id: 'room.remove',
-		label: 'Room · Remove',
-		description: 'Remove an account slot',
-		fields: [
-			f('room', 'Room name', 'Main', { required: true }),
-			f('slot', 'Slot number', '1', { required: true, maxLength: 4 }),
-		],
-	},
-	{
-		id: 'room.delete',
-		label: 'Room · Delete',
-		description: 'Delete a room',
-		fields: [f('room', 'Room name', 'Main', { required: true })],
-	},
-	{
-		id: 'room.renew',
-		label: 'Room · Renew',
-		description: 'Reset the room timer',
-		fields: [f('room', 'Room name', 'Main', { required: true })],
-	},
-	{
 		id: 'token.list',
 		label: 'Token · List',
 		description: 'List stored tokens',

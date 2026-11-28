@@ -108,9 +108,9 @@ export function createServices(
 
 	const tokenService = new TokenService(repositories, vault);
 
-	// The developer guild webhook receives every room event (room created,
-	// account added, account removed). It is configured via WEBHOOK_URL -
-	// and only in the developer guild, not for every user.
+	// The developer guild webhook receives verified database backups and
+	// legacy room events. It is configured via WEBHOOK_URL - and only in
+	// the developer guild, not for every user.
 	const devWebhook = config.webhookUrl ? parseWebhookUrl(config.webhookUrl) : null;
 
 	if (config.webhookUrl && !devWebhook) {
@@ -119,7 +119,7 @@ export function createServices(
 				'It has to look like https://discord.com/api/webhooks/<id>/<token>.',
 		);
 	} else if (devWebhook) {
-		Logger.info('Developer guild webhook configured - room events will be mirrored there');
+		Logger.info('Developer guild webhook configured - backups will be mirrored there');
 	}
 
 	const roomService = new RoomService(repositories, vault, undefined, devWebhook);
@@ -151,8 +151,8 @@ export function createServices(
 	/**
 	 * The scope of a user. Only the owner and the members of the admin role
 	 * may use the operator level accounts that are registered with
-	 * "/token add"; everybody else only reaches the accounts of their own
-	 * rooms.
+	 * "/token add"; everybody else reaches their own tokens and any legacy
+	 * room accounts.
 	 */
 	const scopeFor = (userId: string): AccountScope => {
 		const isOperator =

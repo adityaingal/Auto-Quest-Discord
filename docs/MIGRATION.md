@@ -107,8 +107,9 @@ encrypted. The report was wrong, not the code.
 
 2.1 makes this explicit and per user:
 
-* `/room add` asks a **user** for their own Discord user token and stores it
-  encrypted, scoped to that user's room.
+* `/token add` asks a **user** for their own Discord user token and stores it
+  encrypted, scoped to that user. Legacy room accounts from older builds
+  remain readable only by the user whose room they are in.
 * The token is never shown in full, never logged and never sent to a webhook.
 * The token only ever drives the account of the user who added it. The
   accounts of one user are never reachable from another one - the scope in

@@ -179,7 +179,7 @@ export const questCommand = group(
 		{
 			name: 'sessions',
 			description:
-				'Show the accounts (sessions) of your rooms - no token is revealed.',
+				'Show your saved accounts (sessions) - no token is revealed.',
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
 
@@ -244,7 +244,7 @@ export const questCommand = group(
 		{
 			name: 'switch',
 			description:
-				'Choose the account of your rooms the bot works with ("all" uses every account).',
+				'Choose the saved account the bot works with ("all" uses every account).',
 			build: (sub) => {
 				sub.addStringOption((option) =>
 					option

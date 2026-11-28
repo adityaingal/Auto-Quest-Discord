@@ -123,7 +123,7 @@ test('every public command group exposes the documented subcommands', () => {
 	}
 });
 
-test('the admin and room commands are owner prefix commands, not public slash commands', () => {
+test('admin and room commands are not public slash commands', () => {
 	assert.ok(!commandNames.includes('admin'));
 	assert.ok(!commandNames.includes('room'));
 });

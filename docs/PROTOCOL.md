@@ -3,7 +3,7 @@
 > **Note (2.1):** this document describes the Discord quest protocol.
 >
 > The bot **does** still act as a user for the quest endpoints. A user
-> registers their own account in a room (`/room add`) and the bot drives that
+> registers their own account with `/token add` and the bot drives that
 > account with the desktop client fingerprint - see §2, §3.4, §3.5 and §4.
 > The captcha automation is **not** implemented: a captcha is always solved by
 > a human in the Discord client.

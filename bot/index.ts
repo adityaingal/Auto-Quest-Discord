@@ -14,7 +14,6 @@ import { createServices } from './services';
 import { commands, registerCommands } from './commands/registry';
 import { InteractionRouter } from './commands/interactions';
 import { isAdmin } from './commands/admin';
-import { roomAutocomplete } from './commands/room';
 import { toUserMessage, AppError } from './utils/errors';
 import { startHttpServer } from './httpServer';
 import { handlePrefixCommand } from './commands/prefix';
@@ -342,7 +341,7 @@ async function main(): Promise<void> {
 		Logger.warn(
 		'No user session configured - /quest auto and /quest all stay disabled. ' +
 			'Every user can add their own token with `/token add` (type **user**); ' +
-			'the owner can also use `!token add` / `!room add`.',
+			'the owner can also use `!token add`.',
 		);
 	}
 
@@ -533,21 +532,6 @@ async function handleAutocomplete(
 			}
 
 			await interaction.respond(choices.slice(0, 25));
-			return;
-		}
-
-		if (focused.name === 'room') {
-			const rooms = roomAutocomplete(
-				services.roomService,
-				interaction.user.id,
-				value,
-			);
-
-			await interaction.respond(
-				rooms.length
-					? rooms
-					: [{ name: value.slice(0, 100), value: value.slice(0, 100) }],
-			);
 			return;
 		}
 

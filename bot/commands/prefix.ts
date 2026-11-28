@@ -48,17 +48,8 @@ const PREFIX_HELP = [
 	'`!profile [user id]` - open the user profile panel (avatar + username)',
 	'',
 	'Panels (owner + admins):',
-	'`!room open` / `!token open` / `!admin open` - open that group panel',
+	'`!token open` / `!admin open` - open that group panel',
 	'`!whitelist open` / `!quest open` - open that group panel',
-	'',
-	'Rooms (owner + admins):',
-	'`!room create <name> [description...]` - create a room',
-	'`!room search <name>` - find one of your rooms',
-	'`!room list` - list your rooms',
-	'`!room add <room> <token>` - add an account to a room',
-	'`!room remove <room> <slot>` - remove an account',
-	'`!room delete <room>` - delete a room and its accounts',
-	'`!room renew <room>` - reset the 30 day timer',
 	'',
 	'Tokens (owner + admins):',
 	'`!token list [bot|user]` - list the stored tokens (masked)',
@@ -169,12 +160,6 @@ export async function handlePrefixCommand(
 				return;
 			}
 
-			case 'room': {
-				const [sub, ...args] = rest;
-				await handleRoom(message, services, args, sub);
-				return;
-			}
-
 			case 'token': {
 				const [sub, ...args] = rest;
 				await handleToken(message, services, args, sub);
@@ -272,27 +257,6 @@ export async function runOwnerPanelCommand(
 		switch (id) {
 			case 'profile':
 				await handleProfile(message, services, args[0]);
-				break;
-			case 'room.create':
-				await handleRoom(message, services, ['create', ...args], 'create');
-				break;
-			case 'room.search':
-				await handleRoom(message, services, ['search', ...args], 'search');
-				break;
-			case 'room.list':
-				await handleRoom(message, services, ['list'], 'list');
-				break;
-			case 'room.add':
-				await handleRoom(message, services, ['add', ...args], 'add');
-				break;
-			case 'room.remove':
-				await handleRoom(message, services, ['remove', ...args], 'remove');
-				break;
-			case 'room.delete':
-				await handleRoom(message, services, ['delete', ...args], 'delete');
-				break;
-			case 'room.renew':
-				await handleRoom(message, services, ['renew', ...args], 'renew');
 				break;
 			case 'token.list':
 				await handleToken(message, services, ['list', ...args], 'list');
@@ -453,188 +417,6 @@ async function handleProfile(
 	await message
 		.reply({ embeds: payload.embeds, components: payload.components })
 		.catch(() => null);
-}
-
-async function handleRoom(
-	message: Message,
-	services: Services,
-	args: string[],
-	sub: string | undefined,
-): Promise<void> {
-	const ownerId = message.author.id;
-	const rest = args.slice(1);
-
-	switch (sub) {
-		case 'open': {
-			await openOwnerPanel(message, 'room');
-			return;
-		}
-		case 'create': {
-			const name = args[1];
-			if (!name) {
-				await message.reply('Usage: `!room create <name> [description...]`');
-				return;
-			}
-
-			const room = await services.roomService.create(
-				ownerId,
-				name,
-				args.slice(2).join(' ').trim() || null,
-			);
-
-			await reply(
-				message,
-				successEmbed(
-					`The room **${room.name}** was created. It is reset automatically on **${new Date(
-						room.expiresAt,
-					).toUTCString()}**.`,
-				),
-			);
-			return;
-		}
-
-		case 'search': {
-			const query = rest.join(' ').trim();
-			if (!query) {
-				await message.reply('Usage: `!room search <name>`');
-				return;
-			}
-
-			const rooms = services.roomService.find(ownerId, query);
-
-			await reply(
-				message,
-				rooms.length
-					? infoEmbed(
-							'YOUR ROOMS',
-							rooms
-								.map(
-									(room) =>
-										`**${room.name}** - ${room.accounts.length} account(s) - resets ${new Date(
-											room.expiresAt,
-										).toUTCString()}`,
-								)
-								.join('\n'),
-						)
-					: errorEmbed(`No room matches "${query}".`),
-			);
-			return;
-		}
-
-		case 'list': {
-			const rooms = services.roomService.list(ownerId);
-
-			await reply(
-				message,
-				rooms.length
-					? infoEmbed(
-							'YOUR ROOMS',
-							rooms
-								.map(
-									(room) =>
-										`**${room.name}** - ${room.accounts.length} account(s) - resets ${new Date(
-											room.expiresAt,
-										).toUTCString()}`,
-								)
-								.join('\n'),
-						)
-					: infoEmbed('YOUR ROOMS', 'You do not have any rooms yet.'),
-			);
-			return;
-		}
-
-		case 'add': {
-			const roomName = args[1];
-			const token = args[2];
-
-			if (!roomName || !token) {
-				await message.reply('Usage: `!room add <room> <token>`');
-				return;
-			}
-
-			const account = await services.roomService.addAccount(
-				ownerId,
-				roomName,
-				token,
-				(raw) => services.tokenService.check(raw, 'user'),
-			);
-
-			await reply(
-				message,
-				successEmbed(
-					`Added **${account.accountUsername ?? 'unknown'}** to **${roomName}** in slot **${account.slot}**.`,
-				),
-			);
-			return;
-		}
-
-		case 'remove': {
-			const roomName = args[1];
-			const slot = Number(args[2]);
-
-			if (!roomName || !Number.isFinite(slot)) {
-				await message.reply('Usage: `!room remove <room> <slot>`');
-				return;
-			}
-
-			const result = services.roomService.removeAccount(
-				ownerId,
-				roomName,
-				slot,
-			);
-
-			await reply(
-				message,
-				successEmbed(
-					`Removed **${result.removed.accountUsername ?? 'the account'}** from slot **${slot}**. The slots were closed up.`,
-				),
-			);
-			return;
-		}
-
-		case 'delete': {
-			const roomName = rest.join(' ').trim();
-			if (!roomName) {
-				await message.reply('Usage: `!room delete <room>`');
-				return;
-			}
-
-			const removed = services.roomService.delete(ownerId, roomName);
-
-			await reply(
-				message,
-				removed
-					? successEmbed(`The room **${roomName}** and every account in it were deleted.`)
-					: errorEmbed(`There is no room called "${roomName}".`),
-			);
-			return;
-		}
-
-		case 'renew': {
-			const roomName = rest.join(' ').trim();
-			if (!roomName) {
-				await message.reply('Usage: `!room renew <room>`');
-				return;
-			}
-
-			const room = services.roomService.renew(ownerId, roomName);
-
-			await reply(
-				message,
-				successEmbed(
-					`The room **${room.name}** now resets on **${new Date(
-						room.expiresAt,
-					).toUTCString()}**.`,
-				),
-			);
-			return;
-		}
-
-		default:
-			await message.reply(
-				'Usage: `!room create|search|list|add|remove|delete|renew` - use `!help` to see the details.',
-			);
-	}
 }
 
 async function handleToken(
@@ -1276,7 +1058,7 @@ async function handleQuest(
 	if (sub === 'all') {
 		if (!services.autoService.enabled(scope)) {
 			await message.reply(
-				'The automation is disabled. Add an account with `!room add` first.',
+				'The automation is disabled. Add an account with `/token add` first.',
 			);
 			return;
 		}
@@ -1328,7 +1110,7 @@ async function handleQuest(
 
 		if (!services.autoService.enabled(scope)) {
 			await message.reply(
-				'The automation is disabled. Add an account with `!room add` first.',
+				'The automation is disabled. Add an account with `/token add` first.',
 			);
 			return;
 		}

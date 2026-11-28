@@ -17,7 +17,7 @@ Discord account that triggered the storage:
 | A linked account id and username | So the bot can read the quests of the account you authorised | Plain text |
 | An OAuth2 access token and refresh token | So the bot can read the quests of your linked account | Encrypted with AES-256-GCM |
 | Quest progress, reward status, command history | So `/quest progress` and `/quest history` can show your own history | Plain text |
-| Rooms you create, and the accounts inside them | Rooms are your private containers for accounts | Encrypted with AES-256-GCM |
+| Legacy rooms saved by earlier versions, and the accounts inside them | Kept from older builds; no room commands are available now | Encrypted with AES-256-GCM |
 
 ## What is never stored
 
@@ -25,13 +25,13 @@ Discord account that triggered the storage:
 - The content of messages of other users.
 - Your Discord user token in plain text. It is encrypted before it is
   written to disk and it is never displayed or logged.
-- The full token in a webhook message. A webhook post contains the room
-  name, the account name and the event - never the token itself.
+- The full token in a webhook message. Backup snapshots and legacy room
+  events never include a token.
 ## Who can see your data
 
-- **You.** A room belongs to the account that created it. No other user can
-  read it, list it, or use the accounts inside it. The bot enforces this in
-  the database layer, not only in the commands.
+- **You.** A legacy room belongs to the account that created it. No other
+  user can read it or use the accounts inside it. The bot enforces this in
+  the database layer.
 - **The bot owner.** Aggregate statistics only - counts of users, rooms and
   accounts. Never tokens, never room contents, never the names of your
   accounts.
@@ -39,10 +39,9 @@ Discord account that triggered the storage:
 ## How long is it kept
 
 - Quest progress, history and reward records are kept until you delete them.
-- **Rooms are reset automatically after 30 days.** When a room expires it is
-  deleted together with every account in it. You get a warning a few days
-  before that happens, and `/room renew` keeps a room alive for another
-  30 days.
+- **Legacy rooms are reset automatically after 30 days.** When one expires it
+  is deleted together with every account in it. You get a warning a few days
+  before that happens. Room commands, including `/room renew`, were removed.
 - OAuth2 tokens expire on their own and are refreshed while the link is
   active.
 
@@ -50,9 +49,7 @@ Discord account that triggered the storage:
 
 - `/account unlink` deletes the linked account, its tokens, your rooms, your
   progress, your history and your reward records immediately.
-- `/room delete` deletes a single room with every account in it.
-- `/room remove` deletes a single account from a room and closes the gap in
-  the sequence.
+- Legacy rooms are removed by `/account unlink` or by their automatic reset.
 - The bot owner can delete a user entry with `/admin purge user:<id>`.
 
 After `/account unlink` there is nothing left of you in the database.
@@ -62,9 +59,9 @@ After `/account unlink` there is nothing left of you in the database.
 - **Discord.** The bot talks to the Discord API to read quests, to send
   notifications and to post to webhooks. Discord receives whatever the bot
   sends, including the commands you run.
-- **The developer.** If the operator set `WEBHOOK_URL`, the bot posts the
-  room events (room created, account added, account removed) to the
-  configured channel - room name, account name and event type. No token is
+- **The developer.** If the operator set `WEBHOOK_URL`, the bot uploads
+  verified database backup snapshots there. Older builds also posted legacy
+  room events (room created, account added, account removed). No token is
   sent. That channel is visible to whoever can read it.
 
 ## Hosting

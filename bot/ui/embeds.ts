@@ -325,7 +325,7 @@ export function ownerPanelEmbed(
 		.setDescription(
 			[
 				'Pick a command below, fill in the modal and the result appears here.',
-				'The text commands (`!room`, `!token`, `!admin`, `!whitelist`, `!quest`) still work as before.',
+				'The text commands (`!token`, `!admin`, `!whitelist`, `!quest`) still work as before.',
 			].join('\n\n'),
 		)
 		.addFields(

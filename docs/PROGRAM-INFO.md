@@ -285,17 +285,11 @@ administrative commands are owner-only prefix commands (default prefix `!`).
 | `claim <quest>` | Start the official claim flow (human captcha when Discord asks) |
 | `code <quest>` | Fetch a claimed reward code |
 
-### Room prefix commands (owner only)
+### Rooms (removed)
 
-| Prefix command | Purpose |
-| --- | --- |
-| `!room create <name> [description]` | Create a room |
-| `!room search <name>` | Find a room |
-| `!room list` | List rooms |
-| `!room add <room> <token>` | Add a user token to a room |
-| `!room remove <room> <slot>` | Remove an account |
-| `!room delete <room>` | Delete a room and its accounts |
-| `!room renew <room>` | Reset the 30 day timer |
+Room commands are no longer registered. Existing rows are kept as legacy
+data, their accounts still appear in `/quest sessions`, and their automatic
+30-day reset is unchanged. New accounts are registered with `/token add`.
 
 ### `/token` (administrators only)
 
@@ -406,9 +400,9 @@ user when:
 - a quest completes,
 - a reward becomes claimable.
 
-It also runs the room-expiry sweep hourly: rooms older than 30 days are
-deleted, their owners get a DM before the deletion, and `/room renew` keeps
-a room alive.
+It also runs the legacy room-expiry sweep hourly: rooms older than 30 days are
+deleted and their owners get a DM before the deletion. Room commands,
+including `/room renew`, were removed.
 
 ### Public quest monitor
 
@@ -492,11 +486,11 @@ from the interaction payload.
 
 ### The webhook
 
-`WEBHOOK_URL` is for the developer's own guild. When set, the bot posts:
-room created / account added / account removed — room name, account name
-and event type. The token is never sent. Only `discord.com` hosts are
-accepted. The webhook is not configurable by end users. The same validated
-endpoint is reused for optional database snapshots; both paths log only
+`WEBHOOK_URL` is for the developer's own guild. When set, the bot uploads
+verified database backup snapshots. Older builds also posted legacy room
+events (room created / account added / account removed — room name, account
+name and event type). The token is never sent. Only `discord.com` hosts are
+accepted. The webhook is not configurable by end users. Both paths log only
 the webhook id, never the URL or token.
 
 ### Tests

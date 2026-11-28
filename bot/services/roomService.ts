@@ -104,7 +104,7 @@ export class RoomService {
 		const rooms = this.repositories.listRooms(ownerUserId);
 		if (rooms.length >= MAX_ROOMS_PER_USER) {
 			throw new ValidationError(
-				`You can own at most ${MAX_ROOMS_PER_USER} rooms. Delete one with \`/room delete\` first.`,
+				`You can own at most ${MAX_ROOMS_PER_USER} rooms. Room commands are disabled; use \`/token add\` for new accounts.`,
 			);
 		}
 
@@ -129,7 +129,7 @@ export class RoomService {
 
 		if (!row) {
 			throw new NotFoundError(
-				`There is no room called "${name.trim()}" - create it with \`/room create\`.`,
+				`There is no room called "${name.trim()}" - room commands are disabled. Add an account with \`/token add\`.`,
 			);
 		}
 
@@ -388,7 +388,7 @@ export class RoomService {
 				room.ownerUserId,
 				`⏳ Your room **${room.name}** is reset on ${new Date(
 					room.expiresAt,
-				).toUTCString()}. Use \`/room renew\` to keep it.`,
+				).toUTCString()}. Room commands are disabled; use \`/token add\` for new accounts.`,
 			).catch(() => undefined);
 		}
 
@@ -398,7 +398,7 @@ export class RoomService {
 			await send(
 				room.ownerUserId,
 				`🧹 Your room **${room.name}** reached its 30 day limit and was reset. ` +
-					'Every account in it was deleted. Create a new room with `/room create`.',
+					'Every account in it was deleted. Register a new account with `/token add`.',
 			).catch(() => undefined);
 		}
 

@@ -206,10 +206,19 @@ test('the owner panel lists every owner command across pages', () => {
 	);
 });
 
+test('the owner panel exposes no room commands', () => {
+	assert.equal(
+		OWNER_COMMANDS.some((entry) => entry.id.startsWith('room.')),
+		false,
+	);
+	const json = JSON.stringify(buildOwnerPanel(0).components[0].toJSON());
+	assert.equal(json.includes('room.'), false);
+});
+
 test('the owner panel builds a modal only for commands with inputs', () => {
 	assert.equal(ownerCommandModal('admin.stats'), null);
 
-	const modal = ownerCommandModal('room.create');
+	const modal = ownerCommandModal('token.add');
 	assert.ok(modal);
 	const json = modal.toJSON();
 	assert.ok(json.custom_id.startsWith(OWNER_COMMAND_IDS.modal));
@@ -226,7 +235,7 @@ test('the owner panel select menu opens a modal', async () => {
 		type: 3,
 		customId: 'owner:panel_select:0',
 		user: { id: '1' },
-		values: ['room.create'],
+		values: ['token.add'],
 		isStringSelectMenu: () => true,
 		isRepliable: () => true,
 		showModal: async (modal: { toJSON(): { custom_id: string } }) => {
@@ -240,7 +249,7 @@ test('the owner panel select menu opens a modal', async () => {
 	assert.ok(shown, 'the modal was not shown');
 	assert.equal(
 		(shown as { toJSON(): { custom_id: string } }).toJSON().custom_id,
-		'owner:panel_modal:room.create',
+		'owner:panel_modal:token.add',
 	);
 });
 

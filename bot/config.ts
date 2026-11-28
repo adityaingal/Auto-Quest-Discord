@@ -38,8 +38,8 @@ export type Config = {
 	 * Public commands keep slash commands.
 	 */
 	prefix: string;
-	/** A Discord webhook URL in the developer guild that receives every room
-	 *  event. Optional - when unset, no webhook posts are sent. */
+	/** A Discord webhook URL in the developer guild that receives verified
+	 *  database backups. Optional - when unset, no webhook posts are sent. */
 	webhookUrl: string | null;
 	/**
 	 * Public channel for the "new quest discovered" announcements.

@@ -195,26 +195,13 @@ be run by the bot owner.
 | `/quest history` | Your recent quest activity |
 
 
-### Rooms (owner only, prefix)
+### Rooms (removed)
 
-A room is your own container for accounts. Only the owner of the bot can
-manage rooms - the slash commands were removed to keep the public surface
-small.
-
-| Prefix command | Description |
-| --- | --- |
-| `!room create <name> [description]` | Create a room. It is reset automatically after 30 days |
-| `!room search <name>` | Find a room by name |
-| `!room list` | List the rooms |
-| `!room add <room> <token>` | Add an account to a room - it gets the next free slot |
-| `!room remove <room> <slot>` | Remove an account - the remaining slots are closed up |
-| `!room delete <room>` | Delete a room and every account in it |
-| `!room renew <room>` | Reset the 30 day timer of a room |
-
-The slots of a room are a continuous sequence: `1, 2, 3, ...`. When you
-remove the account in slot 2, the account that was in slot 3 moves to slot 2
-and the next account you add gets slot 3. There is never a hole in the
-sequence.
+Room commands have been removed. No room can be created, searched, listed,
+renewed or deleted, and no account can be added to or removed from a room
+through the bot. Existing rows are kept as legacy data; their accounts still
+appear in `/quest sessions` and their automatic 30-day reset is unchanged.
+Register new accounts with `/token add` (type **user**).
 
 ### Owner commands (prefix, restricted to `OWNER_ID`)
 
@@ -253,16 +240,11 @@ listed in `OWNER_ID`.
 
 ### Developer webhook
 
-Set `WEBHOOK_URL` to a webhook URL in the guild you use to watch the bot and
-every room event is posted there:
-
-- room created
-- account added
-- account removed
-
-The message carries the **room name**, the **account** and the **event** - it
-never carries the token. The webhook is configured once by the developer and
-is not available to the users of the bot.
+Set `WEBHOOK_URL` to a webhook URL in the guild you use to watch the bot. It
+receives verified database backup snapshots. Older builds also mirrored room
+events there; room commands are now removed, so no new room events are
+produced. The webhook is configured once by the developer and is not
+available to the users of the bot.
 
 ### `/account`
 
@@ -299,7 +281,7 @@ is not available to the users of the bot.
 | `/token add <label> <token> <bot\|user>` | Register a token. The bot owner gets the full command list; this subcommand is hidden from regular members |
 
 `/token` is the only slash command locked to administrators. Every other
-token and admin command uses the `!` prefix (`!token`, `!admin`, `!whitelist`, `!room`).
+token and admin command uses the `!` prefix (`!token`, `!admin`, `!whitelist`).
 
 ---
 
@@ -403,7 +385,7 @@ The scope is passed explicitly down to the services. There is no global
 > one instance stays readable on the others.
 >
 > `USER_TOKEN` enables the automation commands for the **operator**.
-> Regular users add their own accounts with `!room add`.
+> Regular users add their own accounts with `/token add`.
 
 ---
 
@@ -510,12 +492,13 @@ the UI helpers.
   `/quest refresh` updates the stored private copy.
 * A user token can only drive one session at a time - a second session with the
   same token invalidates the first one.
-* **Using a user token violates Discord's terms of service.** `!room add`
+* **Using a user token violates Discord's terms of service.** `/token add`
   asks for one, so that the bot can read the live quests of that account and
   run the automation for it. Use it at your own risk - a user token that
   automates a Discord account can get that account disabled. The token is
   encrypted at rest, is never shown in full and is never sent to a webhook.
-* A room is reset after 30 days. The accounts in it are deleted with it.
+* Legacy rooms are still reset after 30 days. The accounts in them are
+  deleted with them.
 * The whitelist is **off** by default, so anybody can use the bot. Turn it on
   with `!whitelist enable` if you want to limit it to certain servers
   or users.
