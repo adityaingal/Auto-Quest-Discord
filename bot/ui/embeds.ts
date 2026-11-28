@@ -14,6 +14,7 @@ import {
 	relativeTime,
 	renderProgressBar,
 } from './theme';
+import { officialQuestUrl } from '../utils/questUrl';
 
 const STATUS_EMOJI: Record<QuestEligibility, string> = {
 	[QuestEligibility.AVAILABLE]: EMOJI.available,
@@ -772,7 +773,7 @@ export function questAnnouncementEmbeds(
 ): EmbedBuilder[] {
 	const status = announcementStatus(quest);
 	const color = ANNOUNCEMENT_STATUS_COLOR[status];
-	const url = verifiedQuestUrl(quest);
+	const url = officialQuestUrl(quest.id);
 	const image = announcementImage(quest, options);
 	const rewardImage = announcementRewardImage(quest);
 
@@ -819,7 +820,7 @@ export function questAnnouncementEmbed(
 	const rewardImage = announcementRewardImage(quest);
 	if (rewardImage) embed.setThumbnail(rewardImage);
 
-	const url = verifiedQuestUrl(quest);
+	const url = officialQuestUrl(quest.id);
 	if (url) embed.setURL(url);
 
 	return embed;

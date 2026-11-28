@@ -38,6 +38,11 @@ import {
 import { buildAnnouncementRow } from '../bot/ui/components';
 import { InteractionRouter } from '../bot/commands/interactions';
 import { COLORS } from '../bot/ui/theme';
+import {
+	officialQuestUrl,
+	REFERENCE_QUEST_URL,
+	verifiedOfficialQuestUrl,
+} from '../bot/utils/questUrl';
 
 const FUTURE = new Date(Date.now() + 3600_000).toISOString();
 const PAST = new Date(Date.now() - 3600_000).toISOString();
@@ -230,6 +235,7 @@ test('the redesigned announcement carries the facts and no private data', async 
 		title?: string;
 		description?: string;
 		image?: { url?: string };
+		url?: string;
 		color?: number;
 	};
 	const body = embeds[1].toJSON() as {
@@ -240,6 +246,7 @@ test('the redesigned announcement carries the facts and no private data', async 
 
 	assert.equal(header.title, 'New Quest Available!');
 	assert.equal(header.color, COLORS.primary);
+	assert.equal(header.url, 'https://canary.discord.com/quests/ann-1');
 	assert.ok(header.image?.url?.includes('assets/hero.png'));
 
 	for (const marker of [
@@ -281,6 +288,10 @@ test('the redesigned announcement carries the facts and no private data', async 
 	};
 	const labels = buttons.components.map((component) => component.label);
 	assert.deepEqual(labels, ['▶ Start', '🔗 View Quest']);
+	assert.equal(
+		buttons.components.find((component) => component.label === '🔗 View Quest')?.url,
+		'https://canary.discord.com/quests/ann-1',
+	);
 	assert.ok(
 		buttons.components.every((component) => component.url?.startsWith('https:')),
 	);
@@ -426,16 +437,75 @@ test('oversized catalogue values stay within Discord embed limits', () => {
 	assert.ok((body.footer?.text?.length ?? 0) <= 2048);
 });
 
-test('invalid URLs never render action buttons', () => {
-	const detail = toQuestViewFromPayload(shape('no-url')) as QuestDetail;
+test('official Canary URLs are generated per quest and validated', () => {
+	assert.equal(officialQuestUrl('1564712834909077515'), REFERENCE_QUEST_URL);
 	assert.equal(
-		buildAnnouncementRow({
-			...detail,
-			ctaLink: 'http://evil.example/claim',
-			applicationLink: null,
-		}),
-		null,
+		officialQuestUrl('1439764528715010058'),
+		'https://canary.discord.com/quests/1439764528715010058',
 	);
+	assert.equal(officialQuestUrl(null), null);
+	assert.equal(officialQuestUrl('bad id'), null);
+	assert.equal(verifiedOfficialQuestUrl('https://evil.example/quests/1'), null);
+	assert.equal(verifiedOfficialQuestUrl('http://canary.discord.com/quests/1'), null);
+	assert.equal(verifiedOfficialQuestUrl('https://canary.discord.com/other/1'), null);
+});
+
+test('the reference URL is used only for its own quest', () => {
+	const detail = toQuestViewFromPayload(
+		shape('1439764528715010058'),
+	) as QuestDetail;
+	const header = questAnnouncementEmbeds(detail)[0].toJSON() as {
+		url?: string;
+	};
+	const buttons = buildAnnouncementRow(detail)?.toJSON() as {
+		components: { label?: string; url?: string }[];
+	};
+	const viewUrl = buttons.components.find(
+		(component) => component.label === '🔗 View Quest',
+	)?.url;
+
+	assert.equal(
+		header.url,
+		'https://canary.discord.com/quests/1439764528715010058',
+	);
+	assert.equal(viewUrl, header.url);
+	assert.notEqual(viewUrl, REFERENCE_QUEST_URL);
+});
+
+test('the specific quest opens the supplied Canary URL', () => {
+	const detail = toQuestViewFromPayload(
+		shape('1564712834909077515'),
+	) as QuestDetail;
+	const header = questAnnouncementEmbeds(detail)[0].toJSON() as {
+		url?: string;
+	};
+	const buttons = buildAnnouncementRow(detail)?.toJSON() as {
+		components: { label?: string; url?: string }[];
+	};
+	const viewUrl = buttons.components.find(
+		(component) => component.label === '🔗 View Quest',
+	)?.url;
+
+	assert.equal(header.url, REFERENCE_QUEST_URL);
+	assert.equal(viewUrl, REFERENCE_QUEST_URL);
+});
+
+test('an invalid Start destination never renders Start', () => {
+	const detail = toQuestViewFromPayload(shape('no-url')) as QuestDetail;
+	const row = buildAnnouncementRow({
+		...detail,
+		ctaLink: 'http://evil.example/claim',
+		applicationLink: null,
+	});
+	const buttons = row?.toJSON() as {
+		components: { label?: string; url?: string }[];
+	};
+
+	assert.deepEqual(
+		buttons.components.map((component) => component.label),
+		['🔗 View Quest'],
+	);
+	assert.ok(!JSON.stringify(buttons).includes('evil.example'));
 });
 
 test('only a verified https URL becomes a button', () => {

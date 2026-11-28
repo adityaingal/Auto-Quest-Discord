@@ -6,6 +6,7 @@ import {
 	StringSelectMenuBuilder,
 } from 'discord.js';
 import { QuestDetail, QuestView } from '../models/quest';
+import { officialQuestUrl } from '../utils/questUrl';
 import {
 	announcementStatus,
 	type AnnouncementMediaOptions,
@@ -122,9 +123,9 @@ export function buildMaintenanceRow(): ActionRowBuilder<ButtonBuilder> {
 }
 
 /**
- * Buttons under a public announcement. Both are native link buttons - they
- * never claim to enrol or start a quest inside Discord. Missing, invalid or
- * unverified urls simply produce no button.
+ * Buttons under a public announcement. Start uses the verified catalogue
+ * destination; View Quest is always a validated Discord Canary quest URL built
+ * from the quest id. Neither claims to enrol or start a quest inside Discord.
  */
 export function buildAnnouncementRow(
 	quest: QuestDetail,
@@ -133,7 +134,7 @@ export function buildAnnouncementRow(
 	const components: ButtonBuilder[] = [];
 	const status = announcementStatus(quest);
 	const destination = verifiedQuestUrl({ ctaLink: quest.ctaLink });
-	const officialPage = quest.applicationLink ?? destination;
+	const officialPage = officialQuestUrl(quest.id);
 
 	// An expired or unavailable quest cannot be started, so no Start button.
 	if (

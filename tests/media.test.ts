@@ -117,10 +117,15 @@ test('a third-party promo url is dropped and the panel still renders', () => {
 	assert.ok(details.footer?.text?.includes('Quest Completer'));
 	assert.ok(details.footer?.text?.includes('ref nonce-1'));
 
-	assert.equal(
-		buildAnnouncementRow(detail(), { videosEnabled: false }),
-		null,
+	const row = buildAnnouncementRow(detail(), { videosEnabled: false });
+	const buttons = row?.toJSON() as {
+		components: { label?: string; url?: string }[];
+	};
+	assert.deepEqual(
+		buttons.components.map((component) => component.label),
+		['🔗 View Quest'],
 	);
+	assert.equal(buttons.components[0].url, 'https://canary.discord.com/quests/media');
 });
 
 test('a promo video never becomes a fake button', () => {
@@ -130,7 +135,14 @@ test('a promo video never becomes a fake button', () => {
 	);
 	assert.ok(!JSON.stringify(embeds).includes('Watch Promo'));
 
-	assert.equal(buildAnnouncementRow(detail({ videoUrl: url })), null);
+	const row = buildAnnouncementRow(detail({ videoUrl: url }));
+	const buttons = row?.toJSON() as {
+		components: { label?: string; url?: string }[];
+	};
+	assert.deepEqual(
+		buttons.components.map((component) => component.label),
+		['🔗 View Quest'],
+	);
 });
 
 test('membership denial only links to verified Discord invites', () => {
