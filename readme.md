@@ -159,9 +159,11 @@ posts the quests that are publicly available at that moment, even if an older
 build had already seeded them as seen. The permanent `quest_announcements` row
 is the dedupe, so restarts, duplicate scans and changed channels never repost
 an old quest. Sends are claimed atomically, so two bot instances or a deploy
-overlap cannot post the same quest twice. Published metadata changes edit that
-one message instead of posting a new one; old rows without a fingerprint are
-filled silently.
+overlap cannot post the same quest twice. When the catalogue lists several ids
+for the same published quest (same tasks/reward/expiry, different banner assets
+or start times), only the first is posted; the others are tracked silently.
+Published metadata changes edit that one message instead of posting a new one;
+old rows without a fingerprint are filled silently.
 
 Only published facts are read. Account labels, `user_status`, progress,
 completion and token fields from the catalogue are discarded before a quest

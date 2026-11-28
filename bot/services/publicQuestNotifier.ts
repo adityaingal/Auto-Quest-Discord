@@ -15,6 +15,7 @@ import { QuestDetail } from '../models/quest';
 import {
 	announcementFingerprint,
 	announcementStatus,
+	publicQuestIdentity,
 	questAnnouncementEmbed,
 	type AnnouncementMediaOptions,
 } from '../ui/embeds';
@@ -278,6 +279,34 @@ export class PublicQuestNotifier {
 			return this.emptyResult(false, true);
 		}
 
+		// Existing announced/pending rows predate the content-identity column.
+		// Backfill them before any duplicate check so a stuck pending twin
+		// cannot post before its already-announced owner is visited in the
+		// catalogue order.
+		let backfilledIdentities = 0;
+		for (const row of repositories.listAnnouncements()) {
+			if (
+				row.content_identity ||
+				row.announcement_status === 'baseline'
+			) {
+				continue;
+			}
+			try {
+				const detail = await source.require(row.quest_id);
+				repositories.setAnnouncementIdentity(
+					row.quest_id,
+					publicQuestIdentity(detail),
+				);
+				backfilledIdentities++;
+			} catch {
+				// A quest can disappear from the catalogue; leave its key
+				// unknown rather than guessing from private state.
+			}
+		}
+		if (backfilledIdentities > 0) {
+			this.log(`backfilled ${backfilledIdentities} content identities`);
+		}
+
 		const baselineKey = this.options.baselineConfigKey ?? null;
 		const needsBaseline = baselineKey
 			? !repositories.getConfig(baselineKey)
@@ -316,16 +345,45 @@ export class PublicQuestNotifier {
 			// Published status only - never another account's user_status.
 			const publiclyAvailable =
 				announcementStatus(detail) === 'available';
-			const shouldAnnounce =
+			const wouldAnnounce =
 				canPost && publiclyAvailable && (!seeding || catchUpDue);
+
+			// Several catalogue ids can describe the same published quest.
+			// Track them permanently, but show only the first one publicly.
+			const identity = publicQuestIdentity(detail);
+			const duplicateOwner = repositories.findAnnouncementByIdentity(
+				identity,
+				quest.id,
+			);
+			const isDuplicate =
+				Boolean(duplicateOwner) &&
+				existing?.announcement_status !== 'announced';
+			const shouldAnnounce = wouldAnnounce && !isDuplicate;
 			let createdPending = false;
 			let promoted = false;
+			let demoted = false;
 
 			repositories.transaction(() => {
 				// Verified public facts are persisted even for baseline quests.
 				this.persistMetadata(detail);
 
-				if (!existing) {
+				if (isDuplicate) {
+					if (!existing) {
+						repositories.recordAnnouncementSeen(
+							quest.id,
+							'baseline',
+						);
+					} else {
+						repositories.recordAnnouncementSeen(
+							quest.id,
+							'pending',
+						);
+						demoted =
+							repositories.demoteAnnouncementToBaseline(
+								quest.id,
+							);
+					}
+				} else if (!existing) {
 					repositories.recordAnnouncementSeen(
 						quest.id,
 						shouldAnnounce ? 'pending' : 'baseline',
@@ -346,7 +404,18 @@ export class PublicQuestNotifier {
 						);
 					}
 				}
+
+				// The row exists now (new duplicates are inserted above).
+				repositories.setAnnouncementIdentity(quest.id, identity);
 			});
+
+			if (isDuplicate && wouldAnnounce && (!existing || demoted)) {
+				this.log(
+					`duplicate content ${quest.id} of ${
+						duplicateOwner?.quest_id ?? 'another id'
+					} - tracked without posting`,
+				);
+			}
 
 			if (createdPending || promoted) {
 				discovered++;

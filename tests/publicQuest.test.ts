@@ -34,6 +34,7 @@ import {
 } from '../bot/ui/panel';
 import {
 	announcementStatus,
+	publicQuestIdentity,
 	questAnnouncementEmbed,
 	verifiedQuestUrl,
 	checkProgressEmbed,
@@ -141,6 +142,27 @@ function writeCatalogue(file: string, ids: string[]): void {
 	);
 }
 
+/** Different ids carrying the same published quest facts. */
+function writeDuplicateCatalogue(file: string, ids: string[]): void {
+	const quests = ids.map((id) => {
+		const base = shape(id) as unknown as Record<string, unknown>;
+		const config = base.config as Record<string, unknown>;
+		const messages = config.messages as Record<string, unknown>;
+		return {
+			...base,
+			config: {
+				...config,
+				messages: {
+					...messages,
+					quest_name: 'Same Published Quest',
+					game_title: 'Same Published Game',
+				},
+			},
+		};
+	});
+	writeFileSync(file, JSON.stringify({ quests }));
+}
+
 function fakeLinked() {
 	return {
 		listFor: async () => {
@@ -159,7 +181,7 @@ function fakeLinked() {
 test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.deepEqual(
 		MIGRATIONS.map((migration) => migration.version),
-		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
 	);
 
 	const v9 = MIGRATIONS.find((migration) => migration.version === 9)!;
@@ -186,6 +208,39 @@ test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.ok(v11.sql.includes('ADD COLUMN public_fingerprint'));
 	assert.ok(!v11.sql.includes('DELETE'));
 	assert.ok(!v11.sql.includes('DROP'));
+
+	const v12 = MIGRATIONS.find((migration) => migration.version === 12)!;
+	assert.equal(v12.name, 'quest_announcement_content_identity');
+	assert.ok(v12.sql.includes('ADD COLUMN content_identity'));
+	assert.ok(!v12.sql.includes('DELETE'));
+	assert.ok(!v12.sql.includes('DROP'));
+});
+
+test('published variants with different assets and start times share one identity', () => {
+	const original = toQuestDetail(
+		Quest.create(shape('variant-a', { startsAt: '2026-11-18T23:50:00Z' })),
+		'',
+		true,
+	);
+	const variant: QuestDetail = {
+		...original,
+		id: 'variant-b',
+		startsAt: '2026-11-19T08:00:00Z',
+		imageUrl: 'https://cdn.discordapp.com/quests/variant-b/banner.jpg',
+		thumbnailUrl: 'https://cdn.discordapp.com/quests/variant-b/banner.jpg',
+		videoUrl: 'https://cdn.discordapp.com/quests/variant-b/video.mp4',
+	};
+
+	assert.equal(publicQuestIdentity(original), publicQuestIdentity(variant));
+
+	const differentReward: QuestDetail = {
+		...variant,
+		rewards: variant.rewards.map((reward) => ({
+			...reward,
+			skuId: 'a-different-sku',
+		})),
+	};
+	assert.notEqual(publicQuestIdentity(original), publicQuestIdentity(differentReward));
 });
 
 // ------------------------------------------------- status mapping (part 1)
@@ -733,6 +788,88 @@ test('already seeded available quests are promoted once', async (t) => {
 	const second = await notifier.scan();
 	assert.equal(second.announced, 0);
 	assert.equal(sent.length, 1, 'a promoted row must not be posted twice');
+});
+
+test('a new id with identical published content is not announced again', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['first']);
+	writeDuplicateCatalogue(file, ['first']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	const sent: AnnouncementPayload[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		baselineConfigKey: 'baseline',
+		availableCatchUpConfigKey: 'catchup',
+		channelId: 'channel-1',
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: `msg-${sent.length}`, channelId: 'channel-1' };
+		},
+	});
+
+	const first = await notifier.scan();
+	assert.equal(first.announced, 1);
+	assert.equal(sent.length, 1);
+
+	writeDuplicateCatalogue(file, ['first', 'duplicate-id']);
+	const second = await notifier.scan();
+	assert.equal(second.announced, 0);
+	assert.equal(sent.length, 1, 'same content under a new id must stay silent');
+
+	const owner = repositories.getAnnouncement('first')!;
+	const duplicate = repositories.getAnnouncement('duplicate-id')!;
+	assert.equal(duplicate.announcement_status, 'baseline');
+	assert.equal(duplicate.content_identity, owner.content_identity);
+	assert.ok(owner.content_identity);
+
+	// And it stays silent on every later scan.
+	await notifier.scan();
+	assert.equal(sent.length, 1);
+});
+
+test('a legacy pending twin is silenced by its announced owner', async (t) => {
+	// The duplicate id appears first in the catalogue, while the already
+	// posted owner would otherwise be visited later. The startup backfill
+	// must still give both rows the same identity before the decision.
+	const { file, catalog } = tempCatalogue(t, ['duplicate-id', 'owner']);
+	writeDuplicateCatalogue(file, ['duplicate-id', 'owner']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	repositories.recordAnnouncementSeen('owner', 'baseline');
+	repositories.markAnnouncementAnnounced('owner', 'msg-1', 'channel-1');
+	repositories.recordAnnouncementSeen('duplicate-id', 'pending');
+	assert.equal(repositories.getAnnouncement('owner')?.content_identity, null);
+
+	let sent = 0;
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		channelId: 'channel-1',
+		sender: async () => {
+			sent++;
+			throw new Error('a pending legacy twin must not be posted');
+		},
+	});
+
+	const result = await notifier.scan();
+
+	assert.equal(sent, 0);
+	assert.equal(result.announced, 0);
+	assert.equal(
+		repositories.getAnnouncement('duplicate-id')?.announcement_status,
+		'baseline',
+	);
+	assert.equal(
+		repositories.getAnnouncement('duplicate-id')?.content_identity,
+		repositories.getAnnouncement('owner')?.content_identity,
+	);
 });
 
 test('a newly discovered quest is announced exactly once', async (t) => {

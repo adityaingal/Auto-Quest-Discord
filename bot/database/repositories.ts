@@ -85,6 +85,8 @@ export type AnnouncementRow = {
 	public_fingerprint: string | null;
 	last_public_update_at: string | null;
 	public_update_error: string | null;
+	/** Added by migration v12 - content key for duplicate catalogue ids. */
+	content_identity: string | null;
 };
 
 export type QuestMetadataRow = {
@@ -605,6 +607,53 @@ export class Repositories {
 		);
 
 		return Number(result.changes ?? 0) > 0;
+	}
+
+	/** Stores the stable public-content key used to suppress duplicate ids. */
+	setAnnouncementIdentity(questId: string, identity: string): void {
+		this.db.run(
+			`UPDATE quest_announcements
+				SET content_identity = ?
+			 WHERE quest_id = ?`,
+			identity,
+			questId,
+		);
+	}
+
+	/**
+	 * Suppresses a duplicate id that was tracked as pending but never posted.
+	 * An announced row is never demoted - its message stays in the channel.
+	 */
+	demoteAnnouncementToBaseline(questId: string): boolean {
+		const result = this.db.run(
+			`UPDATE quest_announcements
+				SET announcement_status = 'baseline', updated_at = datetime('now')
+			 WHERE quest_id = ?
+			   AND announcement_status = 'pending'
+			   AND message_id IS NULL`,
+			questId,
+		);
+
+		return Number(result.changes ?? 0) > 0;
+	}
+
+	/**
+	 * Finds the first quest that already owns this published content. Only
+	 * announced/pending rows count: baseline rows were never shown publicly.
+	 */
+	findAnnouncementByIdentity(
+		identity: string,
+		excludeQuestId?: string,
+	): AnnouncementRow | undefined {
+		return this.db.get<AnnouncementRow>(
+			`SELECT * FROM quest_announcements
+			  WHERE content_identity = ?
+			    AND announcement_status IN ('pending', 'announced')
+			    AND quest_id != ?
+			  ORDER BY first_discovered_at ASC LIMIT 1`,
+			identity,
+			excludeQuestId ?? '',
+		);
 	}
 
 	/** Marks a pending announcement as posted, with the message it created. */

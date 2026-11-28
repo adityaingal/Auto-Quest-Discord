@@ -831,6 +831,47 @@ export function announcementFingerprint(quest: QuestDetail): string {
 		.digest('hex');
 }
 
+/**
+ * Stable identity of the *published quest content*, independent of the
+ * catalogue id. The catalogue sometimes lists several ids with the same name,
+ * game, tasks, rewards and dates; the public channel should show that quest
+ * only once. Discord ids, nonces, source labels and live state are excluded.
+ */
+export function publicQuestIdentity(quest: QuestDetail): string {
+	const stable = {
+		name: quest.name.trim(),
+		gameTitle: quest.gameTitle?.trim() ?? null,
+		applicationName: quest.applicationName?.trim() ?? null,
+		features: quest.features,
+		// The catalogue publishes near-identical variants with different
+		// starts_at values and per-id banner/video assets. Those are not a
+		// different quest, so they are deliberately excluded.
+		expiresAt: quest.expiresAt ?? null,
+		tasks: quest.tasks
+			.map((task) => ({ type: task.type.trim(), target: task.target }))
+			.sort((a, b) =>
+				`${a.type}:${a.target}`.localeCompare(`${b.type}:${b.target}`),
+			),
+		rewards: quest.rewards
+			.map((reward) => ({
+				type: reward.type,
+				skuId: reward.skuId ?? null,
+				name: reward.name.trim(),
+				orbQuantity: reward.orbQuantity,
+				premiumOrbs: reward.premiumOrbs ?? null,
+			}))
+			.sort((a, b) =>
+				`${a.type}:${a.skuId ?? ''}:${a.name}`.localeCompare(
+					`${b.type}:${b.skuId ?? ''}:${b.name}`,
+				),
+			),
+	};
+
+	return createHash('sha256')
+		.update(JSON.stringify(stable))
+		.digest('hex');
+}
+
 /** Metadata that travels with an uploaded SQLite snapshot. */
 export function webhookBackupEmbed(input: {
 	hash: string;

@@ -370,6 +370,20 @@ export const MIGRATIONS: Migration[] = [
 			ALTER TABLE quest_announcements ADD COLUMN public_update_error TEXT;
 		`,
 	},
+	{
+		version: 12,
+		name: 'quest_announcement_content_identity',
+		sql: `
+			-- Additive only. The catalogue sometimes publishes several quest
+			-- ids with identical public content. This stable key lets the
+			-- monitor announce the first one once and track the others without
+			-- reposting the same quest under different ids.
+			ALTER TABLE quest_announcements ADD COLUMN content_identity TEXT;
+
+			CREATE INDEX IF NOT EXISTS idx_quest_announcements_identity
+				ON quest_announcements (content_identity);
+		`,
+	},
 ];
 
 export class Database {

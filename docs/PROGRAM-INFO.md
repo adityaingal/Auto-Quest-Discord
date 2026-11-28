@@ -137,6 +137,8 @@ Migrations live in `bot/database/index.ts`; they run at startup.
 | v8 | `token_owners` | Rebuilds `tokens` with `owner_user_id` (per-user token ownership) and an index on it |
 | v9 | `quest_announcements` | Public new-quest announcement dedupe: `quest_id` (PK), `first_discovered_at`, `last_detected_at`, `announcement_status`, `message_id`, `channel_id`, `updated_at` + indexes |
 | v10 | `quest_media_membership_and_backup_state` | **Additive only**: extra announcement columns (`announced_at`, `reconcile_nonce`, `attempts`, `last_error`), `quest_metadata`, `guild_membership`, `webhook_backup_state`. No v1–v9 migration was edited and no history row is deleted. |
+| v11 | `quest_announcement_public_update_state` | **Additive only**: `public_fingerprint`, `last_public_update_at`, `public_update_error`. Existing announcement rows keep their status and message ids. |
+| v12 | `quest_announcement_content_identity` | **Additive only**: `content_identity` + index. Several catalogue ids can describe the same published quest; the first one is announced once and later ids are tracked silently. |
 
 ### Tables
 
@@ -422,6 +424,13 @@ instead of duplicating it. If the send succeeds but the database write fails,
 the next scan searches the recent channel history (up to 20 pages) and
 reconciles instead of posting a duplicate. Rate limits (HTTP 429) leave the
 row `pending` for a later retry once the lease expires.
+The catalogue sometimes publishes several quest ids with identical public
+content (same name, game, tasks, reward and expiry, but different per-id banner
+assets and start times). A stable `content_identity` groups those variants:
+the first id is announced once, and later ids are tracked permanently but stay
+silent. Existing announced/pending rows are backfilled on the first scan after
+upgrade, and a pending twin of an already announced quest is demoted to
+`baseline` instead of being posted.
 Changing the public channel cannot resurrect old announcements because the
 database row is the dedupe, not channel memory. Published metadata changes
 edit the same message only when its public fingerprint changes; a legacy
