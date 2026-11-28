@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
 	Client,
 	type ActionRowBuilder,
+	type AttachmentBuilder,
 	type ButtonBuilder,
 	type EmbedBuilder,
 } from 'discord.js';
@@ -21,6 +22,10 @@ import {
 } from '../ui/embeds';
 import { buildAnnouncementRow } from '../ui/components';
 import { Logger } from '../utils/logger';
+import {
+	downloadQuestVideo,
+	type QuestVideoDownloader,
+} from '../utils/videoAttachment';
 import type { RuntimeSettings } from './runtimeSettings';
 
 /**
@@ -30,6 +35,8 @@ import type { RuntimeSettings } from './runtimeSettings';
 export type AnnouncementPayload = {
 	embeds: EmbedBuilder[];
 	components: ActionRowBuilder<ButtonBuilder>[];
+	/** Optional playable promo attached to the same message. */
+	files?: AttachmentBuilder[];
 };
 
 export type AnnouncementSender = (
@@ -102,6 +109,8 @@ export type PublicQuestNotifierOptions = {
 	editor?: AnnouncementEditor;
 	/** Test seam - resolves live owner overrides from bot_config. */
 	getSettings?: () => LiveSettings;
+	/** Test seam - downloads the official promo for an attachment. */
+	downloadVideo?: QuestVideoDownloader;
 	/**
 	 * Called with the ids of the quests that were discovered *after* the
 	 * baseline (never on the seeding scan). Must not throw - errors are logged.
@@ -529,25 +538,48 @@ export class PublicQuestNotifier {
 		});
 	}
 
-	private mediaOptions(nonce?: string | null): AnnouncementMediaOptions {
+	private async prepareMedia(
+		detail: QuestDetail,
+		nonce: string | null | undefined,
+		withVideo: boolean,
+		existingMode: string | null,
+	): Promise<{
+		options: AnnouncementMediaOptions;
+		files: AttachmentBuilder[];
+		mode: 'video' | 'image';
+	}> {
 		const settings = this.settings();
-		return {
+		const base: AnnouncementMediaOptions = {
 			imagesEnabled: settings.questImagesEnabled,
 			videosEnabled: settings.questVideosEnabled,
 			fallback: settings.questMediaFallback,
 			...(nonce ? { nonce } : {}),
 		};
+
+		let file: AttachmentBuilder | null = null;
+		if (withVideo && base.videosEnabled !== false) {
+			const download = this.options.downloadVideo ?? downloadQuestVideo;
+			const attachment = await download(detail.videoUrl);
+			if (attachment) file = attachment.builder;
+		}
+
+		const videoAttached = Boolean(file) || existingMode === 'video';
+		return {
+			options: { ...base, videoAttached },
+			files: file ? [file] : [],
+			mode: videoAttached ? 'video' : 'image',
+		};
 	}
 
 	private payload(
 		detail: QuestDetail,
-		nonce?: string | null,
+		media: Awaited<ReturnType<PublicQuestNotifier['prepareMedia']>>,
 	): AnnouncementPayload {
-		const media = this.mediaOptions(nonce);
-		const row = buildAnnouncementRow(detail, media);
+		const row = buildAnnouncementRow(detail, media.options);
 		return {
-			embeds: [questAnnouncementEmbed(detail, media)],
+			embeds: [questAnnouncementEmbed(detail, media.options)],
 			components: row ? [row] : [],
+			...(media.files.length > 0 ? { files: media.files } : {}),
 		};
 	}
 
@@ -575,9 +607,16 @@ export class PublicQuestNotifier {
 			return { changed: false, ok: true, rateLimited: false };
 		}
 
-		// Keep the original nonce so the message can still be reconciled and
-		// so a metadata edit does not look like a new announcement.
-		const payload = this.payload(detail, row.reconcile_nonce);
+		// Keep the original nonce and the original media mode. An existing
+		// video attachment is never re-uploaded on an edit, and a legacy
+		// banner message does not silently turn into a video message.
+		const media = await this.prepareMedia(
+			detail,
+			row.reconcile_nonce,
+			false,
+			row.media_mode,
+		);
+		const payload = this.payload(detail, media);
 
 		try {
 			await this.applyEdit(
@@ -700,8 +739,10 @@ export class PublicQuestNotifier {
 				return { ok: true, rateLimited: false };
 			}
 
-			const sent = await this.send(detail, nonce);
+			const media = await this.prepareMedia(detail, nonce, true, null);
+			const sent = await this.send(this.payload(detail, media));
 
+			repositories.setAnnouncementMediaMode(row.quest_id, media.mode);
 			repositories.markAnnouncementAnnounced(
 				row.quest_id,
 				sent.id,
@@ -712,7 +753,11 @@ export class PublicQuestNotifier {
 				announcementFingerprint(detail),
 			);
 
-			this.log(`published ${row.quest_id} (message ${sent.id})`);
+			this.log(
+				`published ${row.quest_id} (message ${sent.id}${
+					media.mode === 'video' ? ', promo video attached' : ''
+				})`,
+			);
 			return { ok: true, rateLimited: false };
 		} catch (error) {
 			const status = (error as { status?: number })?.status;
@@ -788,10 +833,8 @@ export class PublicQuestNotifier {
 	}
 
 	private async send(
-		quest: QuestDetail,
-		nonce: string,
+		payload: AnnouncementPayload,
 	): Promise<{ id: string; channelId: string }> {
-		const payload = this.payload(quest, nonce);
 		const { sender, client } = this.options;
 		const channelId = this.settings().publicQuestChannelId;
 
@@ -814,6 +857,7 @@ export class PublicQuestNotifier {
 		const message = await channel.send({
 			embeds: payload.embeds,
 			components: payload.components,
+			files: payload.files,
 		});
 
 		return { id: message.id, channelId };

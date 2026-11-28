@@ -576,6 +576,8 @@ export type AnnouncementMediaOptions = {
 	imagesEnabled?: boolean;
 	videosEnabled?: boolean;
 	fallback?: 'neutral' | 'omit';
+	/** True when a playable promo was attached instead of the banner. */
+	videoAttached?: boolean;
 	/** Random id used to reconcile a message whose DB write failed. */
 	nonce?: string;
 };
@@ -690,6 +692,7 @@ function announcementDescription(
 	const noBanner =
 		options.fallback !== 'omit' &&
 		options.imagesEnabled !== false &&
+		!options.videoAttached &&
 		!announcementImage(quest, options);
 	const lines: string[] = [
 		ANNOUNCEMENT_STATUS_LABEL[status],
@@ -767,9 +770,11 @@ function announcementImage(
 	quest: QuestDetail,
 	options: AnnouncementMediaOptions,
 ): string | null {
-	return options.imagesEnabled === false
-		? null
-		: quest.imageUrl ?? quest.thumbnailUrl;
+	if (options.videoAttached || options.imagesEnabled === false) {
+		return null;
+	}
+
+	return quest.imageUrl ?? quest.thumbnailUrl;
 }
 
 function announcementRewardImage(quest: QuestDetail): string | null {
@@ -778,9 +783,9 @@ function announcementRewardImage(quest: QuestDetail): string | null {
 
 /**
  * The public "new quest" message: one embed, one status indicator, compact
- * sections, official banner and reward thumbnail placed by Discord's native
- * embed layout. It only carries catalogue data - never a token, account or
- * user progress.
+ * sections, and a reward thumbnail. The official banner is used unless a
+ * playable promo was attached to the message; then the embed leaves that space
+ * empty. It only carries catalogue data - never a token, account or progress.
  */
 export function questAnnouncementEmbed(
 	quest: QuestDetail,

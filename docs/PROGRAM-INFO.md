@@ -139,6 +139,7 @@ Migrations live in `bot/database/index.ts`; they run at startup.
 | v10 | `quest_media_membership_and_backup_state` | **Additive only**: extra announcement columns (`announced_at`, `reconcile_nonce`, `attempts`, `last_error`), `quest_metadata`, `guild_membership`, `webhook_backup_state`. No v1–v9 migration was edited and no history row is deleted. |
 | v11 | `quest_announcement_public_update_state` | **Additive only**: `public_fingerprint`, `last_public_update_at`, `public_update_error`. Existing announcement rows keep their status and message ids. |
 | v12 | `quest_announcement_content_identity` | **Additive only**: `content_identity` + index. Several catalogue ids can describe the same published quest; the first one is announced once and later ids are tracked silently. |
+| v13 | `quest_announcement_media_mode` | **Additive only**: `media_mode`. Records whether the posted message carries a playable promo or the banner, so later metadata edits preserve the original presentation. |
 
 ### Tables
 
@@ -217,7 +218,7 @@ Required: `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `ENCRYPTION_KEY`.
 | `QUEST_MONITORING_ENABLED` | no | `true` | Automatic new-quest detection. `false`/`0`/`off` stops posting; tracking still continues |
 | `QUEST_MONITOR_INTERVAL_MINUTES` | no | `NOTIFICATION_INTERVAL_MINUTES` (`10` here) | Minutes between public-catalogue scans |
 | `QUEST_IMAGES_ENABLED` | no | `true` | Show the official Discord banner/thumbnail in announcements |
-| `QUEST_VIDEOS_ENABLED` | no | `true` | Show a verified official promo-video link when Discord published one |
+| `QUEST_VIDEOS_ENABLED` | no | `true` | Attach the verified official promo as a playable video instead of the banner when Discord published one |
 | `QUEST_MEDIA_FALLBACK` | no | `neutral` (`omit` here) | `neutral` adds a factual "no media published" field; `omit` adds nothing |
 | `REQUIRED_GUILD_ID` | no | — | Presence implicitly enables mandatory membership for every command (`1506257042774556703` here) |
 | `REQUIRED_GUILD_INVITE` | no | — | https Discord invite shown when access is denied (`https://discord.gg/kQP9YKqg37` here) |
@@ -431,6 +432,12 @@ the first id is announced once, and later ids are tracked permanently but stay
 silent. Existing announced/pending rows are backfilled on the first scan after
 upgrade, and a pending twin of an already announced quest is demoted to
 `baseline` instead of being posted.
+When `QUEST_VIDEOS_ENABLED=true` and Discord published an official mp4/webm
+promo, the video is downloaded from the verified CDN (20 MB cap, 20s timeout)
+and attached to the same message as a playable player; the embed banner is
+omitted. A missing, invalid, oversized or failed download falls back to the
+banner. The message still has exactly one embed, and `media_mode` keeps later
+metadata edits from restoring the banner on a video post.
 Changing the public channel cannot resurrect old announcements because the
 database row is the dedupe, not channel memory. Published metadata changes
 edit the same message only when its public fingerprint changes; a legacy

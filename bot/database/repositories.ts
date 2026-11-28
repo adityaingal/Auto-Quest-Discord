@@ -87,6 +87,8 @@ export type AnnouncementRow = {
 	public_update_error: string | null;
 	/** Added by migration v12 - content key for duplicate catalogue ids. */
 	content_identity: string | null;
+	/** Added by migration v13 - 'video' when a promo was attached on send. */
+	media_mode: string | null;
 };
 
 export type QuestMetadataRow = {
@@ -616,6 +618,20 @@ export class Repositories {
 				SET content_identity = ?
 			 WHERE quest_id = ?`,
 			identity,
+			questId,
+		);
+	}
+
+	/** Records whether the posted message carries a playable promo or a banner. */
+	setAnnouncementMediaMode(
+		questId: string,
+		mode: 'video' | 'image',
+	): void {
+		this.db.run(
+			`UPDATE quest_announcements
+				SET media_mode = ?
+			 WHERE quest_id = ?`,
+			mode,
 			questId,
 		);
 	}

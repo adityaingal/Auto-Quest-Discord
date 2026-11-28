@@ -384,6 +384,16 @@ export const MIGRATIONS: Migration[] = [
 				ON quest_announcements (content_identity);
 		`,
 	},
+	{
+		version: 13,
+		name: 'quest_announcement_media_mode',
+		sql: `
+			-- Additive only. NULL/legacy rows keep their original banner.
+			-- 'video' records that a playable promo was attached on send, so
+			-- later metadata edits do not silently restore the banner.
+			ALTER TABLE quest_announcements ADD COLUMN media_mode TEXT;
+		`,
+	},
 ];
 
 export class Database {

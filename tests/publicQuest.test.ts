@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { AttachmentBuilder } from 'discord.js';
 
 import { Database, MIGRATIONS } from '../bot/database';
 import { Repositories } from '../bot/database/repositories';
@@ -163,6 +164,31 @@ function writeDuplicateCatalogue(file: string, ids: string[]): void {
 	writeFileSync(file, JSON.stringify({ quests }));
 }
 
+/** A quest whose catalogue entry publishes an official promo video. */
+function writeVideoCatalogue(file: string, id: string): void {
+	const base = shape(id) as unknown as Record<string, unknown>;
+	const config = base.config as Record<string, unknown>;
+
+	writeFileSync(
+		file,
+		JSON.stringify({
+			quests: [
+				{
+					...base,
+					config: {
+						...config,
+						video_metadata: {
+							assets: {
+								video_player_video: `quests/${id}/promo.mp4`,
+							},
+						},
+					},
+				},
+			],
+		}),
+	);
+}
+
 function fakeLinked() {
 	return {
 		listFor: async () => {
@@ -181,7 +207,7 @@ function fakeLinked() {
 test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.deepEqual(
 		MIGRATIONS.map((migration) => migration.version),
-		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
 	);
 
 	const v9 = MIGRATIONS.find((migration) => migration.version === 9)!;
@@ -214,6 +240,12 @@ test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.ok(v12.sql.includes('ADD COLUMN content_identity'));
 	assert.ok(!v12.sql.includes('DELETE'));
 	assert.ok(!v12.sql.includes('DROP'));
+
+	const v13 = MIGRATIONS.find((migration) => migration.version === 13)!;
+	assert.equal(v13.name, 'quest_announcement_media_mode');
+	assert.ok(v13.sql.includes('ADD COLUMN media_mode'));
+	assert.ok(!v13.sql.includes('DELETE'));
+	assert.ok(!v13.sql.includes('DROP'));
 });
 
 test('published variants with different assets and start times share one identity', () => {
@@ -829,6 +861,93 @@ test('a new id with identical published content is not announced again', async (
 	// And it stays silent on every later scan.
 	await notifier.scan();
 	assert.equal(sent.length, 1);
+});
+
+test('an official promo replaces the banner when video sending is enabled', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['promo-quest']);
+	writeVideoCatalogue(file, 'promo-quest');
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	let downloads = 0;
+	const sent: AnnouncementPayload[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		baselineConfigKey: 'baseline',
+		availableCatchUpConfigKey: 'catchup',
+		channelId: 'channel-1',
+		downloadVideo: async (url) => {
+			downloads++;
+			assert.ok(url?.includes('promo.mp4'));
+			return {
+				builder: new AttachmentBuilder(Buffer.from('video'), {
+					name: 'quest-promo.mp4',
+				}),
+				filename: 'quest-promo.mp4',
+				bytes: 5,
+			};
+		},
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: 'msg-1', channelId: 'channel-1' };
+		},
+	});
+
+	const result = await notifier.scan();
+
+	assert.equal(result.announced, 1);
+	assert.equal(downloads, 1);
+	assert.equal(sent[0].files?.length, 1);
+	const embed = sent[0].embeds[0].toJSON() as { image?: unknown };
+	assert.equal(embed.image, undefined, 'no banner beside the playable promo');
+	assert.equal(repositories.getAnnouncement('promo-quest')?.media_mode, 'video');
+});
+
+test('the banner is kept when video sending is disabled', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['promo-quest']);
+	writeVideoCatalogue(file, 'promo-quest');
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	let downloads = 0;
+	const sent: AnnouncementPayload[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		baselineConfigKey: 'baseline',
+		availableCatchUpConfigKey: 'catchup',
+		channelId: 'channel-1',
+		getSettings: () => ({
+			questMonitoringEnabled: true,
+			questMonitorIntervalMinutes: 10,
+			publicQuestChannelId: 'channel-1',
+			questImagesEnabled: true,
+			questVideosEnabled: false,
+			questMediaFallback: 'omit',
+		}),
+		downloadVideo: async () => {
+			downloads++;
+			return null;
+		},
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: 'msg-1', channelId: 'channel-1' };
+		},
+	});
+
+	const result = await notifier.scan();
+
+	assert.equal(result.announced, 1);
+	assert.equal(downloads, 0, 'no download when videos are disabled');
+	assert.equal(sent[0].files, undefined);
+	const embed = sent[0].embeds[0].toJSON() as { image?: unknown };
+	assert.ok(embed.image, 'the official banner stays when no video is attached');
+	assert.equal(repositories.getAnnouncement('promo-quest')?.media_mode, 'image');
 });
 
 test('a legacy pending twin is silenced by its announced owner', async (t) => {
