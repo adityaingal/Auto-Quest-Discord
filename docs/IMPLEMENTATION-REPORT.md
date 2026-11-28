@@ -3,6 +3,18 @@
 Parts 1–11 of the repair & extension task. The plan this report follows is
 `docs/REPAIR-PLAN.md` (written before any edit).
 
+> Source update: public announcements no longer scan the bundled `quest.json`.
+> They use the documented public HTTPS catalogue at
+> `https://api.discordquest.com/api/quests` with no token or cookie. The
+> bundled snapshot remains an offline fallback for private, account-scoped
+> views only.
+>
+> Current validation for this source switch: `npm run typecheck` passed,
+> `npm test` passed **200/200**, `npm run build` passed and `npm run check-env`
+> reported `config loads OK`. A live read-only catalogue check found 1,294
+> valid quests (63 available, 1,231 expired), zero invalid entries and zero
+> duplicate ids.
+
 ## Verification (all green)
 
 | Gate | Command | Result |
@@ -32,13 +44,14 @@ Parts 1–11 of the repair & extension task. The plan this report follows is
 ## Parts 2–5 — New features
 
 - **`bot/services/publicQuestNotifier.ts`** (new) — periodic scan of the
-  authoritative catalogue: reloads the snapshot, seeds a **baseline** on the
-  very first run (fresh installs don't flood the channel), records every later
-  discovery as `pending`, posts the announcement embed, marks it `announced`
-  with message+channel id. The **database row is the dedupe** → restarts never
-  repost. 429/permission errors keep the row pending and defer the rest of the
-  batch. Injectable `sender` for tests. Publishes catalogue data only — never
-  tokens, accounts, user ids or private progress.
+  documented public HTTPS catalogue: reloads every page, seeds a **baseline**
+  on the very first run (fresh installs don't flood the channel), records every
+  later discovery as `pending`, posts the announcement embed, marks it
+  `announced` with message+channel id. The **database row is the dedupe** →
+  restarts never repost. 429/permission errors keep the row pending and defer
+  the rest of the batch. Injectable `sender` for tests. Publishes catalogue
+  data only — never tokens, accounts, user ids, `user_status` or private
+  progress.
 - **Announcement embed** (`questAnnouncementEmbed`) — banner image, name,
   promo text (game/publisher/description), reward, task requirements, platform,
   expiration (UTC + relative), availability, official URL in the embed title.
@@ -148,7 +161,8 @@ Updated: `tests/database.test.ts` (v9 table + upgrade-from-v8 test),
 - **Rate limits (429)** on message sends → announcements stay `pending` and
   are retried on the next scan instead of being dropped or retried in a loop.
 - **No Discord API for "quest catalogue changed"** → detection is a periodic
-  local scan of the authoritative snapshot (`quest.json`), re-read each scan.
+  scan of the documented public HTTPS catalogue, re-read each scan with
+  pagination, ETag/304 and retry handling.
 - Button/link components require absolute `https://` URLs → unverified links
   are never rendered.
 - Interaction responses must be deferred within 3 seconds → check-all defers

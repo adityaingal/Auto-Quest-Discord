@@ -20,6 +20,14 @@ services:
         value: /var/data/quest-bot.sqlite
       - key: QUEST_CATALOG_PATH
         value: quest.json
+      - key: QUEST_CATALOG_API_URL
+        value: https://api.discordquest.com/api/quests
+      - key: QUEST_CATALOG_CACHE_MINUTES
+        value: '5'
+      - key: QUEST_CATALOG_TIMEOUT_MS
+        value: '15000'
+      - key: QUEST_CATALOG_RETRIES
+        value: '3'
       - key: LOG_LEVEL
         value: INFO
       - key: NOTIFICATION_INTERVAL_MINUTES
@@ -27,13 +35,13 @@ services:
       - key: QUEST_MONITORING_ENABLED
         value: 'true'
       - key: QUEST_MONITOR_INTERVAL_MINUTES
-        value: '15'
+        value: '10'
       - key: QUEST_IMAGES_ENABLED
         value: 'true'
       - key: QUEST_VIDEOS_ENABLED
         value: 'true'
       - key: QUEST_MEDIA_FALLBACK
-        value: neutral
+        value: omit
       - key: REQUIRED_GUILD_ID
         sync: false
       - key: REQUIRED_GUILD_INVITE

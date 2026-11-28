@@ -20,10 +20,7 @@ import {
 	toQuestDetail,
 	toQuestViewFromPayload,
 } from '../bot/services/questAdapter';
-import {
-	createPublicQuestSource,
-	LIVE_QUEST_SOURCE,
-} from '../bot/services/publicQuestSource';
+import { publicQuestSource } from '../bot/services/publicQuestSource';
 import type { AutoService } from '../bot/services/autoService';
 import { Quest } from '../src/quest';
 import { QuestEligibility } from '../bot/models/enums';
@@ -162,7 +159,7 @@ function fakeLinked() {
 test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.deepEqual(
 		MIGRATIONS.map((migration) => migration.version),
-		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
 	);
 
 	const v9 = MIGRATIONS.find((migration) => migration.version === 9)!;
@@ -183,6 +180,12 @@ test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.ok(v10.sql.includes('webhook_backup_state'));
 	assert.ok(!v10.sql.includes('DELETE FROM quest_announcements'));
 	assert.ok(!v10.sql.includes('DROP TABLE quest_announcements'));
+
+	const v11 = MIGRATIONS.find((migration) => migration.version === 11)!;
+	assert.equal(v11.name, 'quest_announcement_public_update_state');
+	assert.ok(v11.sql.includes('ADD COLUMN public_fingerprint'));
+	assert.ok(!v11.sql.includes('DELETE'));
+	assert.ok(!v11.sql.includes('DROP'));
 });
 
 // ------------------------------------------------- status mapping (part 1)
@@ -474,37 +477,22 @@ test('live session account labels never reach the public footer', () => {
 		footer?: { text?: string };
 	};
 
-	assert.ok(embed.footer?.text?.includes(`source: ${LIVE_QUEST_SOURCE}`));
+	assert.ok(embed.footer?.text?.includes('source: live-session'));
 	assert.ok(!embed.footer?.text?.includes('private-account'));
 });
 
-test('a valid live quest is announced with no account details', async (t) => {
-	const { catalog } = tempCatalogue(t, ['q1']);
+test('a public catalogue quest is announced with no account details', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['q1']);
 	const db = new Database(':memory:');
 	t.after(() => db.close());
 	db.migrate();
 	const repositories = new Repositories(db);
 
-	let liveQuests: unknown[] = [];
-	const auto = {
-		listAllLiveQuests: async () => [
-			{
-				account: 'private-account',
-				quests: liveQuests as never,
-				error: null,
-			},
-		],
-	} as unknown as AutoService;
-	const source = createPublicQuestSource({
-		catalog,
-		autoService: auto,
-		scope: SCOPE,
-	});
 	const sent: AnnouncementPayload[] = [];
 	const notifier = new PublicQuestNotifier({
 		repositories,
 		catalog,
-		source,
+		source: publicQuestSource(catalog),
 		channelId: 'channel-1',
 		sender: async (payload) => {
 			sent.push(payload);
@@ -513,7 +501,7 @@ test('a valid live quest is announced with no account details', async (t) => {
 	});
 
 	await notifier.scan(); // baseline: only the catalogue quest
-	liveQuests = [shape('live-1')];
+	writeCatalogue(file, ['q1', 'public-1']);
 	const result = await notifier.scan();
 
 	assert.equal(result.announced, 1);
@@ -524,44 +512,22 @@ test('a valid live quest is announced with no account details', async (t) => {
 	};
 	const text = JSON.stringify(embed);
 	assert.ok(embed.description?.includes('🟢 Available'));
-	assert.ok(embed.footer?.text?.includes(`source: ${LIVE_QUEST_SOURCE}`));
+	assert.ok(embed.footer?.text?.includes('source: catalogue'));
 	assert.ok(!text.includes('private-account'));
 	assert.ok(!text.includes('user_id'));
 	assert.ok(!text.includes('user_status'));
-	assert.equal(repositories.getAnnouncement('live-1')?.message_id, 'msg-1');
+	assert.equal(repositories.getAnnouncement('public-1')?.message_id, 'msg-1');
 });
 
-test('a live quest overrides an expired catalogue entry with the same id', async (t) => {
-	const { file, catalog } = tempCatalogue(t, []);
-	writeFileSync(
-		file,
-		JSON.stringify({ quests: [shape('same', { expiresAt: PAST })] }),
-	);
-	const auto = {
-		listAllLiveQuests: async () => [
-			{
-				account: 'private-account',
-				quests: [shape('same', { expiresAt: FUTURE })] as never,
-				error: null,
-			},
-		],
-	} as unknown as AutoService;
-	const source = createPublicQuestSource({
-		catalog,
-		autoService: auto,
-		scope: SCOPE,
-	});
+test('the public source never changes a published expiry date', async (t) => {
+	const { catalog } = tempCatalogue(t, ['same']);
+	const source = publicQuestSource(catalog);
 
 	const listed = await source.list();
-	const merged = listed.find((quest) => quest.id === 'same');
-	assert.ok(merged);
-	assert.equal(merged.expiresAt, FUTURE);
-
-	const embed = questAnnouncementEmbed(await source.require('same')).toJSON() as {
-		description?: string;
-	};
-	assert.ok(embed.description?.includes('🟢 Available'));
-	assert.ok(!embed.description?.includes('🔴 Expired'));
+	const quest = listed.find((entry) => entry.id === 'same');
+	assert.ok(quest);
+	assert.equal(quest.expiresAt, FUTURE);
+	assert.equal(source.live, false);
 });
 
 test('official Canary URLs are generated per quest and validated', () => {
@@ -974,6 +940,99 @@ test('a scan persists verified metadata without adding video buttons', async (t)
 		assert.ok(buttons.includes('🔗 View Quest'));
 		assert.ok(!buttons.includes('Watch Promo'));
 	}
+});
+
+test('published metadata changes edit the message instead of reposting', async (t) => {
+	const { file, catalog } = tempCatalogue(t, ['seed']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	const sent: AnnouncementPayload[] = [];
+	const edited: { messageId: string; payload: AnnouncementPayload }[] = [];
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		channelId: 'channel-1',
+		sender: async (payload) => {
+			sent.push(payload);
+			return { id: `msg-${sent.length}`, channelId: 'channel-1' };
+		},
+		editor: async (messageId, channelId, payload) => {
+			edited.push({ messageId, payload });
+			return { id: messageId, channelId };
+		},
+	});
+
+	await notifier.scan(); // baseline
+	writeCatalogue(file, ['seed', 'q1']);
+	const announced = await notifier.scan();
+	assert.equal(announced.announced, 1);
+	assert.equal(edited.length, 0, 'a new announcement does not edit old messages');
+
+	const firstFingerprint = repositories.getAnnouncement('q1')?.public_fingerprint;
+	assert.ok(firstFingerprint, 'a published message must record its fingerprint');
+
+	const renamed = shape('q1') as unknown as {
+		config: { messages: Record<string, unknown> };
+	};
+	renamed.config.messages.quest_name = 'Renamed Quest';
+	writeFileSync(file, JSON.stringify({ quests: [shape('seed'), renamed] }));
+
+	const updated = await notifier.scan();
+	assert.equal(updated.updated, 1);
+	assert.equal(updated.announced, 0);
+	assert.equal(sent.length, 1, 'a metadata change must not create a new post');
+	assert.equal(edited.length, 1);
+	assert.equal(edited[0].messageId, 'msg-1');
+	assert.ok(
+		JSON.stringify(edited[0].payload.embeds[0].toJSON()).includes('Renamed Quest'),
+	);
+	assert.notEqual(
+		repositories.getAnnouncement('q1')?.public_fingerprint,
+		firstFingerprint,
+	);
+
+	const repeat = await notifier.scan();
+	assert.equal(repeat.updated, 0);
+	assert.equal(edited.length, 1, 'an unchanged message must not be edited again');
+});
+
+test('an old announcement with no fingerprint is not back-edited', async (t) => {
+	const { catalog } = tempCatalogue(t, ['legacy']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	repositories.recordAnnouncementSeen('legacy', 'pending');
+	repositories.markAnnouncementAnnounced('legacy', 'msg-old', 'channel-1');
+	assert.equal(
+		repositories.getAnnouncement('legacy')?.public_fingerprint,
+		null,
+	);
+
+	let edits = 0;
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		channelId: 'channel-1',
+		sender: async () => {
+			throw new Error('must not post');
+		},
+		editor: async () => {
+			edits++;
+			throw new Error('must not edit');
+		},
+	});
+
+	const result = await notifier.scan();
+
+	assert.equal(result.updated, 0);
+	assert.equal(result.failed, 0);
+	assert.equal(edits, 0);
+	assert.ok(repositories.getAnnouncement('legacy')?.public_fingerprint);
 });
 
 // --------------------------------------------------- public panel (part 4)

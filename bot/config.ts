@@ -5,6 +5,10 @@ export type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
 
 const LOG_LEVELS: LogLevel[] = ['DEBUG', 'INFO', 'WARN', 'ERROR'];
 
+/** Documented public catalogue endpoint; no credentials or cookies are sent. */
+export const DEFAULT_PUBLIC_CATALOGUE_URL =
+	'https://api.discordquest.com/api/quests';
+
 export type Config = {
 	botToken: string;
 	clientId: string;
@@ -18,6 +22,14 @@ export type Config = {
 	encryptionKey: Buffer;
 	databasePath: string;
 	questCatalogPath: string;
+	/** Public, unauthenticated catalogue used by quest discovery. */
+	publicCatalogueUrl: string;
+	/** How long a validated public catalogue response may be reused. */
+	publicCatalogueCacheMinutes: number;
+	/** Per-request timeout for the public catalogue. */
+	publicCatalogueTimeoutMs: number;
+	/** Attempts for temporary public catalogue failures. */
+	publicCatalogueRetries: number;
 	logLevel: LogLevel;
 	notificationIntervalMinutes: number;
 	port: number;
@@ -220,6 +232,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		databasePath: env.DATABASE_PATH?.trim() || 'data/quest-bot.sqlite',
 		questCatalogPath:
 			env.QUEST_CATALOG_PATH?.trim() || 'quest.json',
+		publicCatalogueUrl:
+			env.QUEST_CATALOG_API_URL?.trim() ||
+			DEFAULT_PUBLIC_CATALOGUE_URL,
+		publicCatalogueCacheMinutes: positiveInt(
+			env.QUEST_CATALOG_CACHE_MINUTES,
+			5,
+		),
+		publicCatalogueTimeoutMs: positiveInt(
+			env.QUEST_CATALOG_TIMEOUT_MS,
+			15_000,
+		),
+		publicCatalogueRetries: positiveInt(
+			env.QUEST_CATALOG_RETRIES,
+			3,
+		),
 		logLevel,
 		notificationIntervalMinutes,
 		port: Number(env.PORT ?? 3000),

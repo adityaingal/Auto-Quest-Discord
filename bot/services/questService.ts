@@ -1,7 +1,6 @@
 import { Repositories } from '../database/repositories';
-import { CatalogProvider } from '../integrations/catalogProvider';
 import { LinkedAccountProvider } from '../integrations/linkedAccountProvider';
-import { QuestProvider } from '../integrations/questProvider';
+import { QuestCatalog, QuestProvider } from '../integrations/questProvider';
 import { QuestDetail, QuestView } from '../models/quest';
 import { QuestEligibility } from '../models/enums';
 import { mediaFromPayload, toQuestViewFromPayload } from './questAdapter';
@@ -62,7 +61,7 @@ export class QuestService {
 
 	constructor(
 		private readonly repositories: Repositories,
-		private readonly catalog: CatalogProvider,
+		private readonly catalog: QuestCatalog,
 		private readonly linked: LinkedAccountProvider,
 		private readonly autoService?: AutoService,
 		private readonly progress?: ProgressService,
@@ -282,7 +281,7 @@ export class QuestService {
 		scope: AccountScope,
 	): Promise<{ quests: QuestView[]; source: string; live: boolean }> {
 		try {
-			this.catalog.reload();
+			await this.catalog.reload();
 		} catch (error) {
 			Logger.warn(
 				`The quest catalogue could not be re-read: ${(error as Error).message}`,

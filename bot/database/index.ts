@@ -357,6 +357,19 @@ export const MIGRATIONS: Migration[] = [
 			);
 		`,
 	},
+	{
+		version: 11,
+		name: 'quest_announcement_public_update_state',
+		sql: `
+			-- Additive only: old announcement rows keep every existing value.
+			-- A NULL fingerprint means "unknown" and is filled on the next
+			-- scan without editing the message, so deployments never rewrite
+			-- history in bulk.
+			ALTER TABLE quest_announcements ADD COLUMN public_fingerprint TEXT;
+			ALTER TABLE quest_announcements ADD COLUMN last_public_update_at TEXT;
+			ALTER TABLE quest_announcements ADD COLUMN public_update_error TEXT;
+		`,
+	},
 ];
 
 export class Database {

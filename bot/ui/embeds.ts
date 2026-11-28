@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { EmbedBuilder, type User } from 'discord.js';
 import {
 	ELIGIBILITY_LABELS,
@@ -803,6 +804,31 @@ export function questAnnouncementEmbed(
 	if (rewardImage) embed.setThumbnail(rewardImage);
 
 	return embed;
+}
+
+/**
+ * Stable hash of the publicly visible quest facts. The nonce, Discord's embed
+ * timestamp and media toggles are intentionally excluded: a metadata change is
+ * an edit-worthy update, while a new scan or a settings change is not.
+ */
+export function announcementFingerprint(quest: QuestDetail): string {
+	const stable = {
+		title: 'New Quest Available!',
+		status: announcementStatus(quest),
+		description: announcementDescription(quest, {
+			imagesEnabled: true,
+			videosEnabled: true,
+			fallback: 'neutral',
+		}),
+		url: officialQuestUrl(quest.id),
+		image: quest.imageUrl ?? quest.thumbnailUrl,
+		thumbnail: announcementRewardImage(quest),
+		startUrl: verifiedQuestUrl({ ctaLink: quest.ctaLink }),
+	};
+
+	return createHash('sha256')
+		.update(JSON.stringify(stable))
+		.digest('hex');
 }
 
 /** Metadata that travels with an uploaded SQLite snapshot. */

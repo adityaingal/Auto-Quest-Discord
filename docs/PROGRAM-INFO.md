@@ -21,9 +21,10 @@ It has three cooperating layers:
 2. **Per-user "rooms"** — private account storage. Each user owns their own
    rooms containing the Discord user tokens they want to manage. Nobody else
    can see or use those accounts.
-3. **Quest intelligence** — a bundled snapshot of the current quests
-   (`quest.json`, 41 quests) that is also refreshed live from a linked
-   account when possible.
+3. **Quest intelligence** — a documented public HTTPS catalogue for public
+   views and announcements. Private views may additionally refresh from a
+   linked account; that live state is never merged into public announcements.
+   The bundled `quest.json` snapshot is an offline fallback for private views.
 
 ### Absolute requirements
 
@@ -197,7 +198,11 @@ Required: `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `ENCRYPTION_KEY`.
 | `ADMIN_ROLE_ID` | no | — | Role that may use the owner commands |
 | `GUILD_ID` | no | — | Guild-scoped registration (comma separated) |
 | `DATABASE_PATH` | no | `data/quest-bot.sqlite` | SQLite file |
-| `QUEST_CATALOG_PATH` | no | `quest.json` | Quest catalogue |
+| `QUEST_CATALOG_PATH` | no | `quest.json` | Bundled snapshot, offline fallback for private views |
+| `QUEST_CATALOG_API_URL` | no | `https://api.discordquest.com/api/quests` | Documented public HTTPS catalogue for public views and announcements; only the allowed host is accepted |
+| `QUEST_CATALOG_CACHE_MINUTES` | no | `5` | Cache duration for validated catalogue pages (`0` disables it) |
+| `QUEST_CATALOG_TIMEOUT_MS` | no | `15000` | Per-request catalogue timeout |
+| `QUEST_CATALOG_RETRIES` | no | `3` | Retries for temporary catalogue failures |
 | `LOG_LEVEL` | no | `INFO` | `DEBUG`/`INFO`/`WARN`/`ERROR` |
 | `NOTIFICATION_INTERVAL_MINUTES` | no | `15` | Notification polling interval |
 | `PORT` | no | `3000` | HTTP port for `/health` and OAuth2 callback |
@@ -208,10 +213,10 @@ Required: `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `ENCRYPTION_KEY`.
 | `AUTO_PILOT` | no | `true` | Auto-pilot: runs the runnable quests of the owner's accounts automatically (a sweep every `AUTO_PILOT_INTERVAL_SECONDS`, plus an immediate run when a new quest is discovered). `false`/`0`/`off` switches it off. Results with a reason per failed quest go to `NOTIFY_CHANNEL_ID` |
 | `AUTO_PILOT_INTERVAL_SECONDS` | no | `10` | Seconds between two auto-pilot sweeps. Minimum 10 (every sweep talks to Discord) |
 | `QUEST_MONITORING_ENABLED` | no | `true` | Automatic new-quest detection. `false`/`0`/`off` stops posting; tracking still continues |
-| `QUEST_MONITOR_INTERVAL_MINUTES` | no | `NOTIFICATION_INTERVAL_MINUTES` | Minutes between catalogue scans |
+| `QUEST_MONITOR_INTERVAL_MINUTES` | no | `NOTIFICATION_INTERVAL_MINUTES` (`10` here) | Minutes between public-catalogue scans |
 | `QUEST_IMAGES_ENABLED` | no | `true` | Show the official Discord banner/thumbnail in announcements |
 | `QUEST_VIDEOS_ENABLED` | no | `true` | Show a verified official promo-video link when Discord published one |
-| `QUEST_MEDIA_FALLBACK` | no | `neutral` | `neutral` adds a factual "no media published" field; `omit` adds nothing |
+| `QUEST_MEDIA_FALLBACK` | no | `neutral` (`omit` here) | `neutral` adds a factual "no media published" field; `omit` adds nothing |
 | `REQUIRED_GUILD_ID` | no | — | Presence implicitly enables mandatory membership for DM commands |
 | `REQUIRED_GUILD_INVITE` | no | — | https Discord invite shown when DM access is denied |
 | `MEMBERSHIP_VERIFICATION_ENABLED` | no | follows `REQUIRED_GUILD_ID` | Explicit on/off. On without a guild is a startup error |
@@ -371,15 +376,22 @@ the same way.
 
 ## 9. Where quest data comes from
 
-In priority order:
+For public surfaces (the available-quests browser and announcements):
 
-1. **Live response** from the linked user account (`/quests/@me`) — if the
+1. **Documented public catalogue** — `https://api.discordquest.com/api/quests`,
+   fetched over HTTPS with no token, cookie or account data. Pages are
+   validated, deduplicated and sanitized before anything reaches a message.
+
+For private, account-scoped surfaces only:
+
+2. **Live response** from the linked user account (`/quests/@me`) — if the
    account is linked and the token is valid.
-2. **Linked account** — OAuth2 `identify` scope only. Quest endpoints are
-   user-session-only, so OAuth2 cannot read the live quest data (Discord
-   returns `401` for bot tokens on those endpoints).
-3. **Catalogue snapshot** — `quest.json` (41 quests as of Nov 2026). Works
-   offline, always.
+3. **Catalogue snapshot** — bundled `quest.json` (41 quests as of Nov 2026),
+   used when neither the public catalogue nor a linked account answers. OAuth2
+   uses `identify` only; quest endpoints are user-session-only and Discord
+   returns `401` for bot tokens on them.
+
+Live account state is never merged into public announcements.
 
 ---
 
@@ -400,18 +412,24 @@ a room alive.
 
 ### Public quest monitor
 
-`bot/services/publicQuestNotifier.ts` re-reads the bundled `quest.json`
-catalogue on a timer (`QUEST_MONITOR_INTERVAL_MINUTES`, default
-`NOTIFICATION_INTERVAL_MINUTES`). The first scan seeds a baseline so a fresh
-install does not flood the channel. Later new quests are announced once,
-using `quest_announcements` as the authoritative dedupe. Before each send a
-random nonce is stored on the row and written into the embed footer; if the
-send succeeds but the database write fails, the next scan finds the message
-in channel history and reconciles instead of posting a duplicate. Rate
-limits (HTTP 429) leave the row `pending` for a later retry. Changing the
-public channel cannot resurrect old announcements because the database row
-is the dedupe, not channel memory. Announcements contain only public
-catalogue facts — never accounts, tokens, progress or user ids.
+`bot/services/publicQuestNotifier.ts` re-reads the documented public HTTPS
+catalogue on a timer (`QUEST_MONITOR_INTERVAL_MINUTES`, 10 minutes in this
+deployment). It accumulates every page, honours ETag/304 and retries temporary
+failures with backoff or `Retry-After`. The first successful scan seeds a
+baseline so a fresh install does not flood the channel. Later new quest ids
+are announced once, using `quest_announcements` as the authoritative dedupe.
+Before each send a random nonce is stored on the row and written into the
+embed footer; if the send succeeds but the database write fails, the next scan
+finds the message in channel history and reconciles instead of posting a
+duplicate. Rate limits (HTTP 429) leave the row `pending` for a later retry.
+Changing the public channel cannot resurrect old announcements because the
+database row is the dedupe, not channel memory. Published metadata changes
+edit the same message only when its public fingerprint changes; a legacy
+`NULL` fingerprint is filled silently. Announcements contain only public
+catalogue facts — never accounts, tokens, `user_status`, progress or user ids.
+Scans log the exact `[QUEST MONITOR]` start, scanning, pages processed, total
+discovered, new detected, already announced, invalid, published and next-scan
+lines.
 
 ### Promotional media
 

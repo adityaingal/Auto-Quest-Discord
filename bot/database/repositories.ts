@@ -81,6 +81,10 @@ export type AnnouncementRow = {
 	reconcile_nonce: string | null;
 	attempts: number;
 	last_error: string | null;
+	/** Added by migration v11 - hash of the last publicly rendered message. */
+	public_fingerprint: string | null;
+	last_public_update_at: string | null;
+	public_update_error: string | null;
 };
 
 export type QuestMetadataRow = {
@@ -637,6 +641,35 @@ export class Repositories {
 		);
 	}
 
+	/**
+	 * Records the hash of the message that is currently in the public channel.
+	 * A later scan only edits the message when this value changes.
+	 */
+	saveAnnouncementFingerprint(questId: string, fingerprint: string): void {
+		this.db.run(
+			`UPDATE quest_announcements SET
+				public_fingerprint = ?,
+				last_public_update_at = datetime('now'),
+				public_update_error = NULL,
+				updated_at = datetime('now')
+			 WHERE quest_id = ?`,
+			fingerprint,
+			questId,
+		);
+	}
+
+	/** A failed message edit is kept for diagnostics, never reposted. */
+	markAnnouncementUpdateFailure(questId: string, error: string): void {
+		this.db.run(
+			`UPDATE quest_announcements SET
+				public_update_error = ?,
+				updated_at = datetime('now')
+			 WHERE quest_id = ?`,
+			error.slice(0, 500),
+			questId,
+		);
+	}
+
 	findAnnouncementByNonce(nonce: string): AnnouncementRow | undefined {
 		return this.db.get<AnnouncementRow>(
 			'SELECT * FROM quest_announcements WHERE reconcile_nonce = ? LIMIT 1',
@@ -657,8 +690,9 @@ export class Repositories {
 					`INSERT OR IGNORE INTO quest_announcements
 						(quest_id, first_discovered_at, last_detected_at,
 						 announcement_status, message_id, channel_id, updated_at,
-						 announced_at, reconcile_nonce, attempts, last_error)
-					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+						 announced_at, reconcile_nonce, attempts, last_error,
+						 public_fingerprint, last_public_update_at, public_update_error)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					row.quest_id,
 					row.first_discovered_at,
 					row.last_detected_at,
@@ -670,6 +704,9 @@ export class Repositories {
 					row.reconcile_nonce,
 					row.attempts ?? 0,
 					row.last_error,
+					row.public_fingerprint ?? null,
+					row.last_public_update_at ?? null,
+					row.public_update_error ?? null,
 				);
 				restored += Number(result.changes ?? 0);
 			}

@@ -886,7 +886,7 @@ export async function renderPublicQuestPanel(
 	let linkQuest: QuestDetail | null = null;
 	if (first) {
 		try {
-			linkQuest = await services.catalog.get(first.id);
+			linkQuest = await services.catalog.get(first.id, '');
 		} catch {
 			linkQuest = null;
 		}

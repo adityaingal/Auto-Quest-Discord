@@ -60,14 +60,17 @@ Discord's quest endpoints (`/quests/@me`, `/quests/{id}/heartbeat`,
 `/quests/{id}/claim-reward`, ...) are **user session** endpoints. They are not
 part of the public bot API and Discord answers bot credentials with `401`.
 
-The bot therefore has two quest sources:
+The bot therefore separates public and private quest sources:
 
-1. **Catalogue** (always available) - the bundled `quest.json` snapshot with
-   every quest, task and reward configuration.
-2. **Linked account** (best effort) - the OAuth2 token of a linked account is
-   used against the same endpoints. Discord currently rejects that with
-   `401`, and the bot reports the integration as *unavailable* instead of
-   pretending that it works.
+1. **Public catalogue** - the documented public HTTPS catalogue used by public
+   views and announcements. It is queried without tokens or cookies, and
+   private fields such as `user_status` are discarded before rendering.
+2. **Bundled catalogue** (offline fallback) - the bundled `quest.json` snapshot
+   with every quest, task and reward configuration, used by private views.
+3. **Linked account** (best effort, private only) - the OAuth2 token of a
+   linked account is used against the same endpoints. Discord currently
+   rejects that with `401`, and the bot reports the integration as
+   *unavailable* instead of pretending that it works.
 
 Commands that would require a user session (`/quest start`, `/reward claim`)
 explain the situation and route the user to the official Discord client, where

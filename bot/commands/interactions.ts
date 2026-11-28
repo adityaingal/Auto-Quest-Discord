@@ -891,7 +891,7 @@ export class InteractionRouter {
 		const page = Number(interaction.customId.split(':')[2] ?? 0);
 
 		try {
-			services.catalog.reload();
+			await services.catalog.reload();
 		} catch (error) {
 			// A broken catalogue must not break the panel - the cached
 			// snapshot keeps serving.
@@ -945,7 +945,7 @@ export class InteractionRouter {
 			return;
 		}
 
-		const detail = await services.catalog.get(first.id);
+		const detail = await services.catalog.get(first.id, '');
 		if (!detail) {
 			await interaction.reply({
 				content: 'That quest is no longer in the catalogue.',

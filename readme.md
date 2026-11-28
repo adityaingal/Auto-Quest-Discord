@@ -130,6 +130,32 @@ Run `/quest panel` (or `/quest access` first to link your account):
 
 ---
 
+## Public quest announcements
+
+When `PUBLIC_QUEST_CHANNEL_ID` is set, the bot scans the documented public
+HTTPS catalogue at `https://api.discordquest.com/api/quests` every
+`QUEST_MONITOR_INTERVAL_MINUTES` (10 minutes in this deployment). The source is
+a documented third-party API, not an official Discord endpoint, and is queried
+without a Discord token, browser cookie or account data.
+
+A newly published quest id gets exactly one message: a single embed with the
+official banner, Quest Info, Tasks, Rewards, Quest ID, the Quest Completer
+footer, **View Quest** and **Start** when the catalogue published a verified
+link. The first successful scan seeds a baseline so enabling the monitor does
+not repost the entire catalogue. The permanent `quest_announcements` row is the
+dedupe, so restarts, duplicate scans and changed channels never repost an old
+quest. Published metadata changes edit that one message instead of posting a
+new one; old rows without a fingerprint are filled silently.
+
+Only published facts are read. Account labels, `user_status`, progress,
+completion and token fields from the catalogue are discarded before a quest
+reaches the public renderer. Temporary network errors, pagination and Discord
+429s are retried or deferred; scans never overlap. The console logs the exact
+`[QUEST MONITOR]` start, scanning, pages, discovered, new, already announced,
+invalid, published and next-scan lines.
+
+---
+
 ## Command reference
 
 **Public commands** are slash commands and can be used by everyone.
@@ -331,12 +357,21 @@ The scope is passed explicitly down to the services. There is no global
 | `ADMIN_ROLE_ID` | no | - | role that may use the owner commands |
 | `GUILD_ID` | no | - | extra guilds that get instant command updates (global registration happens regardless) |
 | `DATABASE_PATH` | no | `data/quest-bot.sqlite` | SQLite file |
-| `QUEST_CATALOG_PATH` | no | `quest.json` | quest catalogue snapshot |
+| `QUEST_CATALOG_PATH` | no | `quest.json` | bundled snapshot, offline fallback for private views |
+| `QUEST_CATALOG_API_URL` | no | `https://api.discordquest.com/api/quests` | public HTTPS catalogue used by public views and announcements (only the documented host is accepted) |
+| `QUEST_CATALOG_CACHE_MINUTES` | no | `5` | cache duration for validated catalogue pages (`0` disables it) |
+| `QUEST_CATALOG_TIMEOUT_MS` | no | `15000` | per-request catalogue timeout |
+| `QUEST_CATALOG_RETRIES` | no | `3` | retries for temporary catalogue failures |
 | `LOG_LEVEL` | no | `INFO` | `DEBUG`/`INFO`/`WARN`/`ERROR` |
 | `NOTIFICATION_INTERVAL_MINUTES` | no | `15` | notification polling interval |
 | `PORT` | no | `3000` | HTTP port for `/health` and the OAuth2 callback |
 | `NOTIFY_CHANNEL_ID` | no | - | channel that receives the status messages |
 | `PUBLIC_QUEST_CHANNEL_ID` | no | - | public channel for the "new quest discovered" announcements |
+| `QUEST_MONITORING_ENABLED` | no | `true` | automatic public-catalogue monitoring; `false` stops posting but keeps tracking |
+| `QUEST_MONITOR_INTERVAL_MINUTES` | no | `NOTIFICATION_INTERVAL_MINUTES` | minutes between public-catalogue scans (`10` in this deployment) |
+| `QUEST_IMAGES_ENABLED` | no | `true` | show verified official banners/thumbnails |
+| `QUEST_VIDEOS_ENABLED` | no | `true` | show verified official promo-video links |
+| `QUEST_MEDIA_FALLBACK` | no | `neutral` | `neutral` adds a factual "no media published" field; `omit` adds none (`omit` in this deployment) |
 | `AUTO_PILOT` | no | `true` | runs the runnable quests automatically - `false` switches it off |
 | `AUTO_PILOT_INTERVAL_SECONDS` | no | `10` | seconds between two auto-pilot sweeps (minimum 10) |
 | `USER_TOKEN` | no | - | a Discord **user** token for the operator - gives access to the live quests and the automation |
@@ -453,8 +488,11 @@ the UI helpers.
   Discord client.
 * Captcha verifications are always solved by a human - the bot never bypasses
   them.
-* The bundled `quest.json` is a snapshot of the quest configurations; use
-  `/quest refresh` to update the stored copy.
+* Public announcements and public quest views read the documented public
+  HTTPS catalogue (`https://discordquest.com/document/`). It is third-party
+  and not affiliated with Discord Inc.; no Discord token or cookie is sent.
+  The bundled `quest.json` is only an offline fallback for private views;
+  `/quest refresh` updates the stored private copy.
 * A user token can only drive one session at a time - a second session with the
   same token invalidates the first one.
 * **Using a user token violates Discord's terms of service.** `!room add`

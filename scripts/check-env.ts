@@ -13,6 +13,10 @@ const OPTIONAL = [
 	'GUILD_ID',
 	'DATABASE_PATH',
 	'QUEST_CATALOG_PATH',
+	'QUEST_CATALOG_API_URL',
+	'QUEST_CATALOG_CACHE_MINUTES',
+	'QUEST_CATALOG_TIMEOUT_MS',
+	'QUEST_CATALOG_RETRIES',
 	'LOG_LEVEL',
 	'NOTIFICATION_INTERVAL_MINUTES',
 	'PUBLIC_QUEST_CHANNEL_ID',
@@ -82,6 +86,7 @@ try {
 	console.log(`  log level      : ${config.logLevel}`);
 	console.log(`  database       : ${config.databasePath}`);
 	console.log(`  catalogue      : ${config.questCatalogPath}`);
+	console.log(`  public source  : ${config.publicCatalogueUrl}`);
 	console.log(`  oauth2 enabled : ${Boolean(config.clientSecret && config.redirectUri)}`);
 	console.log(`  encryption key : ${config.encryptionKey.length} bytes`);
 	console.log(`  port           : ${config.port}`);

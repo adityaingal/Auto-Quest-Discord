@@ -14,3 +14,14 @@ export interface QuestProvider {
 	listFor(discordUserId: string): Promise<QuestView[]>;
 	get(questId: string, discordUserId: string): Promise<QuestDetail | null>;
 }
+
+/**
+ * A non-live quest catalogue. Both the bundled snapshot and the public HTTP
+ * catalogue expose the same small surface to the bot services.
+ */
+export interface QuestCatalog extends QuestProvider {
+	/** Re-reads the catalogue. Implementations may cache validated responses. */
+	reload(): void | Promise<void>;
+	/** Throws when the quest is not part of the catalogue. */
+	require(questId: string): Promise<QuestDetail>;
+}

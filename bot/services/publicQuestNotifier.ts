@@ -6,13 +6,14 @@ import {
 	type EmbedBuilder,
 } from 'discord.js';
 import { Repositories, AnnouncementRow } from '../database/repositories';
-import { CatalogProvider } from '../integrations/catalogProvider';
+import { QuestCatalog } from '../integrations/questProvider';
 import {
 	catalogueQuestSource,
 	type PublicQuestSource,
 } from './publicQuestSource';
 import { QuestDetail } from '../models/quest';
 import {
+	announcementFingerprint,
 	questAnnouncementEmbed,
 	type AnnouncementMediaOptions,
 } from '../ui/embeds';
@@ -38,15 +39,27 @@ export type AnnouncementReconciler = (
 	questId: string,
 ) => Promise<{ messageId: string; channelId: string } | null>;
 
+export type AnnouncementEditor = (
+	messageId: string,
+	channelId: string,
+	payload: AnnouncementPayload,
+) => Promise<{ id: string; channelId: string }>;
+
 export type ScanResult = {
 	/** Quests that were seen for the very first time (after the baseline). */
 	discovered: number;
-	/** Announcements that were posted in this scan. */
+	/** New announcements that were posted in this scan. */
 	announced: number;
-	/** Announcements that failed (they stay pending and retry later). */
+	/** Existing announcements whose message was meaningfully updated. */
+	updated: number;
+	/** Announcements or edits that failed and will be retried later. */
 	failed: number;
 	/** True when this scan seeded the baseline (first run ever). */
 	seeded: boolean;
+	/** Source entries that failed validation and were not published. */
+	invalid: number;
+	/** True when the source was unavailable and no state was changed. */
+	skipped: boolean;
 };
 
 type LiveSettings = Pick<
@@ -61,9 +74,15 @@ type LiveSettings = Pick<
 
 export type PublicQuestNotifierOptions = {
 	repositories: Repositories;
-	catalog: CatalogProvider;
-	/** Optional live-session merge. Defaults to the catalogue-only source. */
+	catalog: QuestCatalog;
+	/** Public catalogue source. Defaults to the injected non-live catalogue. */
 	source?: PublicQuestSource;
+	/**
+	 * bot_config key that records when the public catalogue baseline was
+	 * seeded. Set by the production wiring so an existing database with old
+	 * announcements is not flooded when the public source is first enabled.
+	 */
+	baselineConfigKey?: string | null;
 	/** PUBLIC_QUEST_CHANNEL_ID - null disables posting, not tracking. */
 	channelId: string | null;
 	client?: Client;
@@ -71,35 +90,34 @@ export type PublicQuestNotifierOptions = {
 	sender?: AnnouncementSender;
 	/** Test seam - finds a message that was sent but not recorded. */
 	reconciler?: AnnouncementReconciler;
+	/** Test seam - edits an existing public message. */
+	editor?: AnnouncementEditor;
 	/** Test seam - resolves live owner overrides from bot_config. */
 	getSettings?: () => LiveSettings;
 	/**
 	 * Called with the ids of the quests that were discovered *after* the
-	 * baseline (never on the seeding scan). Used by the auto-pilot to run
-	 * a brand new quest immediately. Must not throw - errors are logged.
+	 * baseline (never on the seeding scan). Must not throw - errors are logged.
 	 */
 	onDiscovered?: (questIds: string[]) => void;
 };
 
 /**
- * Announces newly discovered quests in a public Discord channel.
+ * Announces newly published quests from the public catalogue.
  *
  * Rules this implementation follows:
- * - The **catalogue** is the authoritative fallback. Valid linked sessions may
- *   contribute newer quests through `PublicQuestSource`, but their account
- *   names, user ids and progress are stripped. Nothing private (accounts,
- *   tokens, progress, user ids) is ever part of an announcement.
- * - Every quest is tracked in the `quest_announcements` table (migration
- *   v9). The row - not memory - is the dedupe, so a restart never
- *   reposts an announcement that was already sent.
- * - The very first scan seeds a **baseline** (every currently known quest
- *   is recorded without announcing it); only quests that show up afterwards
- *   are announced, exactly once.
- * - Before posting, a random nonce is stored on the row and written into the
- *   embed footer. If the send succeeds but the database write fails, the
- *   next scan reconciles by channel history instead of posting a duplicate.
+ * - Every quest fact comes from a non-live public catalogue. No user token,
+ *   account label, progress or other private state is read or published.
+ * - Every quest is tracked in `quest_announcements` (migration v9). The row,
+ *   not memory, is the dedupe, so a restart never reposts an announcement.
+ * - The first successful scan, or the first scan after the public source is
+ *   enabled on an existing database, seeds a baseline. Only later arrivals
+ *   are announced, exactly once per quest id.
+ * - A random nonce is stored before posting. If the send succeeds but the
+ *   database write fails, the next scan reconciles by channel history.
+ * - Published metadata changes edit the existing message. A null fingerprint
+ *   is filled silently, so old installations never rewrite history in bulk.
  * - Discord errors (429 rate limits, missing access, unknown channel) never
- *   crash the bot: the row stays `pending` and the next scan retries.
+ *   crash the bot: the row stays pending and the next scan retries.
  */
 export class PublicQuestNotifier {
 	private timer: NodeJS.Timeout | null = null;
@@ -127,6 +145,10 @@ export class PublicQuestNotifier {
 		return this.options.source ?? catalogueQuestSource(this.options.catalog);
 	}
 
+	private log(message: string): void {
+		Logger.info(`[QUEST MONITOR] ${message}`);
+	}
+
 	/** True when monitoring is on and a public channel is configured. */
 	get enabled(): boolean {
 		const settings = this.settings();
@@ -140,33 +162,36 @@ export class PublicQuestNotifier {
 		if (this.active) return;
 		this.active = true;
 
+		this.log(
+			`started (interval=${
+				this.settings().questMonitorIntervalMinutes || intervalMinutes
+			}m, channel=${
+				this.enabled ? 'configured' : 'not configured'
+			}, source=${this.source().name})`,
+		);
+
 		void this.scan().catch((error: unknown) => {
-			Logger.error(`Public quest scan failed: ${(error as Error).message}`);
+			Logger.error(`[QUEST MONITOR] scan failed: ${(error as Error).message}`);
 		});
 
 		this.schedule(intervalMinutes);
-
-		Logger.info(
-			`Public quest notifier started (every ${
-				this.settings().questMonitorIntervalMinutes
-			}m, channel ${
-				this.enabled ? 'configured' : 'not configured'
-			})`,
-		);
 	}
 
 	private schedule(fallbackMinutes: number): void {
 		if (!this.active) return;
 
-		const minutes = this.settings().questMonitorIntervalMinutes || fallbackMinutes;
+		const minutes =
+			this.settings().questMonitorIntervalMinutes || fallbackMinutes;
 		this.timer = setTimeout(() => {
 			void this.scan().catch((error: unknown) => {
 				Logger.error(
-					`Public quest scan failed: ${(error as Error).message}`,
+					`[QUEST MONITOR] scan failed: ${(error as Error).message}`,
 				);
 			});
 			this.schedule(fallbackMinutes);
 		}, Math.max(1, minutes) * 60_000);
+
+		this.log(`next scan in ${Math.max(1, minutes)}m`);
 	}
 
 	stop(): void {
@@ -176,12 +201,12 @@ export class PublicQuestNotifier {
 	}
 
 	/**
-	 * Detects new catalogue or live-session quests and announces every quest
-	 * that is pending. Safe to call concurrently - overlapping scans are dropped.
+	 * Detects newly published public quests and announces every pending row.
+	 * Safe to call concurrently - overlapping scans are dropped.
 	 */
 	async scan(): Promise<ScanResult> {
 		if (this.scanning) {
-			return { discovered: 0, announced: 0, failed: 0, seeded: false };
+			return this.emptyResult();
 		}
 
 		this.scanning = true;
@@ -192,6 +217,18 @@ export class PublicQuestNotifier {
 		}
 	}
 
+	private emptyResult(seeded = false, skipped = false): ScanResult {
+		return {
+			discovered: 0,
+			announced: 0,
+			updated: 0,
+			failed: 0,
+			seeded,
+			invalid: 0,
+			skipped,
+		};
+	}
+
 	private async scanOnce(): Promise<ScanResult> {
 		const { repositories } = this.options;
 		const source = this.source();
@@ -200,34 +237,72 @@ export class PublicQuestNotifier {
 			settings.questMonitoringEnabled && settings.publicQuestChannelId,
 		);
 
-		// Re-read the catalogue snapshot first: new quests appear in that
-		// file, and a cached copy would hide them forever. A broken/partial
-		// file must not break the scan - the cached copy keeps serving.
+		this.log(`scanning ${source.name}`);
+
+		// A temporary source failure must not wipe cached state or turn the
+		// next successful scan into a mass announcement.
 		try {
-			source.reload();
+			await source.reload();
 		} catch (error) {
 			Logger.warn(
-				`Catalogue reload failed during a quest scan: ${(error as Error).message}`,
+				`[QUEST MONITOR] reload failed: ${(error as Error).message}`,
 			);
 		}
 
-		const quests = await source.list();
+		let quests;
+		try {
+			quests = await source.list();
+		} catch (error) {
+			Logger.warn(
+				`[QUEST MONITOR] source unavailable: ${(error as Error).message}`,
+			);
+			return this.emptyResult(false, true);
+		}
 
-		// First run ever: seed a baseline so a fresh install (or a database
-		// that predates migration v9) does not flood the channel with every
-		// catalogue quest at once. When monitoring is off, newly seen quests
-		// are still recorded as baseline - enabling later never floods either.
-		const seeding = repositories.countAnnouncements() === 0;
+		const stats = source.stats();
+		this.log(`pages processed: ${stats.pages}`);
+		this.log(`total discovered: ${quests.length}`);
+		this.log(`invalid: ${stats.invalid}`);
+
+		if (quests.length === 0) {
+			Logger.warn(
+				'[QUEST MONITOR] source returned no published quests - no state was changed.',
+			);
+			return this.emptyResult(false, true);
+		}
+
+		const baselineKey = this.options.baselineConfigKey ?? null;
+		const needsBaseline = baselineKey
+			? !repositories.getConfig(baselineKey)
+			: repositories.countAnnouncements() === 0;
+		const seeding = needsBaseline;
+
 		let discovered = 0;
+		let alreadyAnnounced = 0;
+		let updated = 0;
+		let failed = 0;
+		let invalid = stats.invalid;
+		let rateLimited = false;
 		const discoveredIds: string[] = [];
 
 		for (const quest of quests) {
 			const existing = repositories.getAnnouncement(quest.id);
-			const detail = await source.require(quest.id);
+			let detail: QuestDetail;
+
+			try {
+				detail = await source.require(quest.id);
+			} catch (error) {
+				invalid++;
+				Logger.warn(
+					`[QUEST MONITOR] invalid quest ${quest.id}: ${
+						(error as Error).message
+					}`,
+				);
+				continue;
+			}
 
 			repositories.transaction(() => {
-				// Verified catalogue facts are persisted even for baseline
-				// quests - the history is useful when monitoring is off.
+				// Verified public facts are persisted even for baseline quests.
 				this.persistMetadata(detail);
 
 				if (!existing) {
@@ -240,17 +315,33 @@ export class PublicQuestNotifier {
 						discoveredIds.push(quest.id);
 					}
 				} else {
-					// Already tracked: only bump last_detected_at. The
-					// existing status (baseline/announced) is preserved.
+					// Only last_detected_at is bumped; status and message ids
+					// are preserved.
 					repositories.recordAnnouncementSeen(quest.id, 'pending');
 				}
 			});
+
+			if (existing?.announcement_status === 'announced') {
+				alreadyAnnounced++;
+				const result = await this.updateIfChanged(existing, detail);
+				if (result.changed) updated++;
+				if (!result.ok) {
+					failed++;
+					if (result.rateLimited) rateLimited = true;
+				}
+			}
+		}
+
+		if (seeding && baselineKey) {
+			repositories.setConfig(
+				baselineKey,
+				new Date().toISOString(),
+			);
 		}
 
 		let announced = 0;
-		let failed = 0;
 
-		if (canPost) {
+		if (canPost && !rateLimited) {
 			for (const row of repositories.listAnnouncements('pending')) {
 				const result = await this.announce(row);
 
@@ -264,16 +355,22 @@ export class PublicQuestNotifier {
 					// Discord asked us to slow down - the remaining rows stay
 					// pending and are retried on the next scan.
 					Logger.warn(
-						'Rate limited while announcing a new quest - the remaining announcements are deferred.',
+						'[QUEST MONITOR] rate limited - the remaining announcements are deferred.',
 					);
 					break;
 				}
 			}
 		}
 
-		if (discovered > 0 || announced > 0 || failed > 0) {
+		this.log(`new detected: ${discovered}`);
+		this.log(`already announced: ${alreadyAnnounced}`);
+		this.log(`invalid: ${invalid}`);
+		this.log(
+			`published: ${announced + updated} (${announced} new, ${updated} edits)`,
+		);
+		if (failed > 0 || discovered > 0 || announced > 0 || updated > 0) {
 			Logger.info(
-				`Public quest scan: ${discovered} new, ${announced} announced, ${failed} deferred${
+				`Public quest scan: ${discovered} new, ${announced} announced, ${updated} updated, ${failed} deferred${
 					seeding ? ' (baseline seeded)' : ''
 				}`,
 			);
@@ -286,15 +383,25 @@ export class PublicQuestNotifier {
 				this.options.onDiscovered?.(discoveredIds);
 			} catch (error) {
 				Logger.warn(
-					`New-quest listener failed: ${(error as Error).message}`,
+					`[QUEST MONITOR] new-quest listener failed: ${
+						(error as Error).message
+					}`,
 				);
 			}
 		}
 
-		return { discovered, announced, failed, seeded: seeding };
+		return {
+			discovered,
+			announced,
+			updated,
+			failed,
+			seeded: seeding,
+			invalid,
+			skipped: false,
+		};
 	}
 
-	/** Stores verified quest facts - never user or account data. */
+	/** Stores verified public quest facts - never user or account data. */
 	private persistMetadata(detail: QuestDetail): void {
 		this.options.repositories.saveQuestMetadata({
 			quest_id: detail.id,
@@ -310,6 +417,111 @@ export class PublicQuestNotifier {
 		});
 	}
 
+	private mediaOptions(nonce?: string | null): AnnouncementMediaOptions {
+		const settings = this.settings();
+		return {
+			imagesEnabled: settings.questImagesEnabled,
+			videosEnabled: settings.questVideosEnabled,
+			fallback: settings.questMediaFallback,
+			...(nonce ? { nonce } : {}),
+		};
+	}
+
+	private payload(
+		detail: QuestDetail,
+		nonce?: string | null,
+	): AnnouncementPayload {
+		const media = this.mediaOptions(nonce);
+		const row = buildAnnouncementRow(detail, media);
+		return {
+			embeds: [questAnnouncementEmbed(detail, media)],
+			components: row ? [row] : [],
+		};
+	}
+
+	/**
+	 * Edits an existing message only when the publicly visible facts changed.
+	 * A NULL fingerprint is filled without an edit, so enabling this feature
+	 * on an old database never rewrites its history.
+	 */
+	private async updateIfChanged(
+		row: AnnouncementRow,
+		detail: QuestDetail,
+	): Promise<{ changed: boolean; ok: boolean; rateLimited: boolean }> {
+		const fingerprint = announcementFingerprint(detail);
+		const { repositories } = this.options;
+
+		if (row.public_fingerprint === fingerprint) {
+			return { changed: false, ok: true, rateLimited: false };
+		}
+		if (row.public_fingerprint === null) {
+			repositories.saveAnnouncementFingerprint(row.quest_id, fingerprint);
+			return { changed: false, ok: true, rateLimited: false };
+		}
+		if (!row.message_id) {
+			repositories.saveAnnouncementFingerprint(row.quest_id, fingerprint);
+			return { changed: false, ok: true, rateLimited: false };
+		}
+
+		// Keep the original nonce so the message can still be reconciled and
+		// so a metadata edit does not look like a new announcement.
+		const payload = this.payload(detail, row.reconcile_nonce);
+
+		try {
+			await this.applyEdit(
+				row.message_id,
+				row.channel_id ?? this.settings().publicQuestChannelId ?? '',
+				payload,
+			);
+			repositories.saveAnnouncementFingerprint(row.quest_id, fingerprint);
+			this.log(`published update for ${row.quest_id} (message edited)`);
+			return { changed: true, ok: true, rateLimited: false };
+		} catch (error) {
+			const status = (error as { status?: number })?.status;
+			repositories.markAnnouncementUpdateFailure(
+				row.quest_id,
+				(error as Error).message,
+			);
+			Logger.warn(
+				`[QUEST MONITOR] update failed for ${row.quest_id}${
+					status ? ` (HTTP ${status})` : ''
+				}: ${(error as Error).message}`,
+			);
+			return {
+				changed: false,
+				ok: false,
+				rateLimited: status === 429,
+			};
+		}
+	}
+
+	private async applyEdit(
+		messageId: string,
+		channelId: string,
+		payload: AnnouncementPayload,
+	): Promise<void> {
+		if (this.options.editor) {
+			await this.options.editor(messageId, channelId, payload);
+			return;
+		}
+
+		const { client } = this.options;
+		if (!client || !channelId) {
+			throw new Error('no public quest channel is configured');
+		}
+
+		const channel = await client.channels.fetch(channelId);
+		if (!channel || !('messages' in channel)) {
+			throw new Error(`channel ${channelId} has no message history`);
+		}
+
+		const message = await channel.messages.fetch(messageId);
+		await message.edit({
+			embeds: payload.embeds,
+			components: payload.components,
+		});
+	}
+
 	/** Posts one pending announcement. Never throws. */
 	private async announce(
 		row: AnnouncementRow,
@@ -321,9 +533,9 @@ export class PublicQuestNotifier {
 			repositories.beginAnnouncementAttempt(row.quest_id, nonce);
 		} catch (error) {
 			Logger.warn(
-				`Could not record the announcement attempt for ${row.quest_id}: ${
-					(error as Error).message
-				}`,
+				`[QUEST MONITOR] could not record the attempt for ${
+					row.quest_id
+				}: ${(error as Error).message}`,
 			);
 		}
 
@@ -339,8 +551,12 @@ export class PublicQuestNotifier {
 					existing.messageId,
 					existing.channelId,
 				);
-				Logger.info(
-					`Reconciled an already posted announcement for ${row.quest_id}`,
+				repositories.saveAnnouncementFingerprint(
+					row.quest_id,
+					announcementFingerprint(detail),
+				);
+				this.log(
+					`reconciled an already posted announcement for ${row.quest_id}`,
 				);
 				return { ok: true, rateLimited: false };
 			}
@@ -352,11 +568,12 @@ export class PublicQuestNotifier {
 				sent.id,
 				sent.channelId,
 			);
-
-			Logger.info(
-				`Announced new quest "${detail.name}" (${row.quest_id})`,
-				{ questId: row.quest_id, messageId: sent.id },
+			repositories.saveAnnouncementFingerprint(
+				row.quest_id,
+				announcementFingerprint(detail),
 			);
+
+			this.log(`published ${row.quest_id} (message ${sent.id})`);
 			return { ok: true, rateLimited: false };
 		} catch (error) {
 			const status = (error as { status?: number })?.status;
@@ -368,15 +585,14 @@ export class PublicQuestNotifier {
 					(error as Error).message,
 				);
 			} catch {
-				// the row may have been deleted by a restore - the next scan
-				// will recreate it from the catalogue.
+				// The row may have been removed by a restore - the next scan
+				// recreates it from the catalogue.
 			}
 
 			Logger.warn(
-				`Announcement for ${row.quest_id} failed${
+				`[QUEST MONITOR] announcement failed for ${row.quest_id}${
 					status ? ` (HTTP ${status})` : ''
 				}: ${(error as Error).message} - it stays pending and retries later.`,
-				{ questId: row.quest_id, attempts: row.attempts + 1 },
 			);
 
 			return { ok: false, rateLimited };
@@ -421,22 +637,9 @@ export class PublicQuestNotifier {
 		quest: QuestDetail,
 		nonce: string,
 	): Promise<{ id: string; channelId: string }> {
-		const settings = this.settings();
-		const media: AnnouncementMediaOptions = {
-			imagesEnabled: settings.questImagesEnabled,
-			videosEnabled: settings.questVideosEnabled,
-			fallback: settings.questMediaFallback,
-			nonce,
-		};
-
-		const row = buildAnnouncementRow(quest, media);
-		const payload: AnnouncementPayload = {
-			embeds: [questAnnouncementEmbed(quest, media)],
-			components: row ? [row] : [],
-		};
-
+		const payload = this.payload(quest, nonce);
 		const { sender, client } = this.options;
-		const channelId = settings.publicQuestChannelId;
+		const channelId = this.settings().publicQuestChannelId;
 
 		if (sender) {
 			return sender(payload);

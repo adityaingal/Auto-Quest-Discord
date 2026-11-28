@@ -4,7 +4,8 @@ import { Database } from '../database';
 import { Repositories } from '../database/repositories';
 import { TokenVault } from '../utils/crypto';
 import { DiscordOAuth2 } from '../integrations/oauth2';
-import { CatalogProvider } from '../integrations/catalogProvider';
+import { QuestCatalog } from '../integrations/questProvider';
+import { PublicQuestCatalogueProvider } from '../integrations/publicQuestCatalogue';
 import { LinkedAccountProvider } from '../integrations/linkedAccountProvider';
 import { AccountService } from './accountService';
 import { ProgressService } from './progressService';
@@ -17,7 +18,7 @@ import { AutoService, SessionEntry } from './autoService';
 import { RoomService } from './roomService';
 import { Notifier } from './notifier';
 import { PublicQuestNotifier } from './publicQuestNotifier';
-import { createPublicQuestSource } from './publicQuestSource';
+import { publicQuestSource } from './publicQuestSource';
 import { MembershipService } from './membershipService';
 import { WebhookBackupService } from './webhookBackupService';
 import { readRuntimeSettings } from './runtimeSettings';
@@ -30,11 +31,19 @@ import { Logger } from '../utils/logger';
 /** The configuration key that holds the account the commands work with. */
 export const DEFAULT_ACCOUNT_KEY = 'auto.default_account';
 
+/**
+ * Internal marker for the first successful public-catalogue scan. It lives in
+ * bot_config, so it survives restarts and database backups.
+ */
+export const PUBLIC_CATALOGUE_BASELINE_KEY =
+	'public_catalogue.baseline_v1';
+
 export type Services = {
 	config: Config;
 	database: Database;
 	repositories: Repositories;
-	catalog: CatalogProvider;
+	/** Public, unauthenticated catalogue used by every public quest view. */
+	catalog: QuestCatalog;
 	linked: LinkedAccountProvider;
 	accountService: AccountService;
 	questService: QuestService;
@@ -46,7 +55,7 @@ export type Services = {
 	roomService: RoomService;
 	autoService: AutoService;
 	notifier: Notifier;
-	/** Detects new catalogue and live-session quests in public. */
+	/** Detects newly published public-catalogue quests. */
 	publicQuestNotifier: PublicQuestNotifier;
 	/** Mandatory guild membership check for DM commands. */
 	membershipService: MembershipService;
@@ -78,7 +87,14 @@ export function createServices(
 		scopes: ['identify'],
 	});
 
-	const catalog = new CatalogProvider(config.questCatalogPath);
+	// Public quest views and announcements use only the documented public
+	// catalogue. No user token, cookie or account-scoped quest is merged here.
+	const catalog = new PublicQuestCatalogueProvider({
+		url: config.publicCatalogueUrl,
+		cacheMinutes: config.publicCatalogueCacheMinutes,
+		timeoutMs: config.publicCatalogueTimeoutMs,
+		retries: config.publicCatalogueRetries,
+	});
 
 	const accountService = new AccountService(
 		repositories,
@@ -263,18 +279,13 @@ export function createServices(
 	});
 
 	// Public new-quest announcements: after every catalogue refresh the
-	// notifier looks for quests it has never seen before. Valid linked
-	// sessions contribute newer quests; account details never leave this
-	// source adapter.
-	const publicQuestSource = createPublicQuestSource({
-		catalog,
-		autoService,
-		scope: scopeFor(config.ownerIds[0] ?? 'operator'),
-	});
+	// notifier looks for quests it has never seen before. The source is the
+	// public catalogue only - account scopes are never resolved here.
 	const publicQuestNotifier = new PublicQuestNotifier({
 		repositories,
 		catalog,
-		source: publicQuestSource,
+		source: publicQuestSource(catalog),
+		baselineConfigKey: PUBLIC_CATALOGUE_BASELINE_KEY,
 		channelId: config.publicQuestChannelId,
 		client,
 		getSettings,

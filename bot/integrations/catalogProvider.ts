@@ -3,7 +3,7 @@ import { Quest } from '../../src/quest';
 import { AllQuestsResponse } from '../../src/interface';
 import { QuestDetail, QuestView } from '../models/quest';
 import { toQuestDetail, toQuestView } from '../services/questAdapter';
-import { QuestProvider } from './questProvider';
+import { QuestCatalog } from './questProvider';
 import { NotFoundError } from '../utils/errors';
 
 /**
@@ -11,7 +11,7 @@ import { NotFoundError } from '../utils/errors';
  * configuration snapshot). This source works without any authorization and
  * never touches a live endpoint.
  */
-export class CatalogProvider implements QuestProvider {
+export class CatalogProvider implements QuestCatalog {
 	public readonly name = 'catalogue';
 	public readonly live = false;
 
