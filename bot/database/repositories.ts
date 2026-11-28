@@ -555,8 +555,7 @@ export class Repositories {
 				(quest_id, announcement_status, updated_at)
 			 VALUES (?, ?, datetime('now'))
 			 ON CONFLICT(quest_id) DO UPDATE SET
-				last_detected_at = datetime('now'),
-				updated_at = datetime('now')`,
+				last_detected_at = datetime('now')`,
 			questId,
 			status,
 		);
@@ -645,6 +644,38 @@ export class Repositories {
 			nonce,
 			questId,
 		);
+	}
+
+	/**
+	 * Atomically claims a pending announcement for this scan/process. A second
+	 * bot instance (or an overlapping deploy) sees the fresh nonce and skips
+	 * the row instead of posting the same quest again. A claim older than the
+	 * lease is reclaimable, so a process that died after claiming cannot leave
+	 * the quest pending forever.
+	 */
+	claimAnnouncement(
+		questId: string,
+		nonce: string,
+		staleMinutes = 5,
+	): boolean {
+		const result = this.db.run(
+			`UPDATE quest_announcements SET
+				reconcile_nonce = ?,
+				attempts = attempts + 1,
+				last_error = NULL,
+				updated_at = datetime('now')
+			 WHERE quest_id = ?
+			   AND announcement_status = 'pending'
+			   AND (
+				reconcile_nonce IS NULL
+				OR updated_at < datetime('now', ?)
+			   )`,
+			nonce,
+			questId,
+			`-${Math.max(0, staleMinutes)} minutes`,
+		);
+
+		return Number(result.changes ?? 0) > 0;
 	}
 
 	markAnnouncementFailure(questId: string, error: string): void {

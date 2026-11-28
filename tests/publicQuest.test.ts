@@ -852,6 +852,12 @@ test('a rate limited announcement stays pending and is retried later', async (t)
 	);
 
 	failing = false;
+	// Simulate the lease expiring before the next 10-minute scan.
+	db.run(
+		`UPDATE quest_announcements
+			SET updated_at = '2020-01-01 00:00:00'
+		  WHERE quest_id = 'q2'`,
+	);
 	const retried = await notifier.scan();
 	assert.equal(retried.announced, 1);
 	assert.equal(sent.length, 1);
@@ -957,6 +963,104 @@ test('a sent message with a failed DB write is reconciled, not reposted', async 
 	assert.equal(seenNonce.length, 36, 'a random nonce must be stored first');
 	assert.equal(repositories.getAnnouncement('q2')?.message_id, 'msg-lost');
 	assert.equal(repositories.getAnnouncement('q2')?.reconcile_nonce, seenNonce);
+});
+
+test('two overlapping scans post a pending quest only once', async (t) => {
+	const { catalog } = tempCatalogue(t, ['q1']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+	repositories.recordAnnouncementSeen('q1', 'pending');
+
+	let sent = 0;
+	const sender = async () => {
+		sent++;
+		return { id: `msg-${sent}`, channelId: 'channel-1' };
+	};
+	const makeNotifier = () =>
+		new PublicQuestNotifier({
+			repositories,
+			catalog,
+			channelId: 'channel-1',
+			sender,
+		});
+
+	const [first, second] = await Promise.all([
+		makeNotifier().scan(),
+		makeNotifier().scan(),
+	]);
+
+	assert.equal(sent, 1, 'only the process that claimed the row may send');
+	assert.equal(first.announced + second.announced, 1);
+	assert.equal(
+		repositories.getAnnouncement('q1')?.announcement_status,
+		'announced',
+	);
+});
+
+test('a retry finds a posted message beyond the first history page', async (t) => {
+	const { catalog } = tempCatalogue(t, ['q1']);
+	const db = new Database(':memory:');
+	t.after(() => db.close());
+	db.migrate();
+	const repositories = new Repositories(db);
+	repositories.recordAnnouncementSeen('q1', 'pending');
+	repositories.beginAnnouncementAttempt('q1', 'old-nonce');
+	// A prior attempt is only reclaimable after its lease expires.
+	db.run(
+		`UPDATE quest_announcements
+			SET updated_at = '2020-01-01 00:00:00'
+		  WHERE quest_id = 'q1'`,
+	);
+
+	const page = (entries: Array<{ id: string; footer: string }>) => {
+		const items = entries.map(({ id, footer }) => ({
+			id,
+			embeds: [{ footer: { text: footer } }],
+		}));
+		return {
+			size: items.length,
+			values: () => items[Symbol.iterator](),
+			last: () => items[items.length - 1],
+		};
+	};
+
+	const newest = page([{ id: 'm-2', footer: 'unrelated message' }]);
+	const older = page([
+		{
+			id: 'old-msg',
+			footer: 'Quest Completer | Quest ID: q1 | ref old-nonce',
+		},
+	]);
+	const client = {
+		channels: {
+			fetch: async () => ({
+				messages: {
+					fetch: async ({ before }: { before?: string }) =>
+						before ? older : newest,
+				},
+			}),
+		},
+	} as never;
+
+	let sent = 0;
+	const notifier = new PublicQuestNotifier({
+		repositories,
+		catalog,
+		channelId: 'channel-1',
+		client,
+		sender: async () => {
+			sent++;
+			throw new Error('must not be called');
+		},
+	});
+
+	const result = await notifier.scan();
+
+	assert.equal(result.announced, 1);
+	assert.equal(sent, 0, 'an older matching message must stop the repost');
+	assert.equal(repositories.getAnnouncement('q1')?.message_id, 'old-msg');
 });
 
 test('a scan persists verified metadata without adding video buttons', async (t) => {

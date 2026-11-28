@@ -122,6 +122,38 @@ test('migration v10 preserves existing announcement history', () => {
 	db.close();
 });
 
+test('a pending announcement can only be claimed by one sender at a time', () => {
+	const db = createDatabase();
+	db.migrate();
+	const repositories = new Repositories(db);
+
+	repositories.recordAnnouncementSeen('quest-1', 'pending');
+
+	assert.equal(repositories.claimAnnouncement('quest-1', 'nonce-1'), true);
+	assert.equal(repositories.claimAnnouncement('quest-1', 'nonce-2'), false);
+
+	const claimed = repositories.getAnnouncement('quest-1')!;
+	assert.equal(claimed.reconcile_nonce, 'nonce-1');
+	assert.equal(claimed.attempts, 1);
+
+	// A crashed sender must not block the quest forever.
+	db.run(
+		`UPDATE quest_announcements
+			SET updated_at = '2020-01-01 00:00:00'
+		  WHERE quest_id = 'quest-1'`,
+	);
+	assert.equal(
+		repositories.claimAnnouncement('quest-1', 'nonce-3', 0),
+		true,
+	);
+	assert.equal(
+		repositories.getAnnouncement('quest-1')?.reconcile_nonce,
+		'nonce-3',
+	);
+
+	db.close();
+});
+
 test('migrations are idempotent', () => {
 	const db = createDatabase();
 	db.migrate();

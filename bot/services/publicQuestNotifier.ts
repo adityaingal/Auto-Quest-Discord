@@ -383,6 +383,11 @@ export class PublicQuestNotifier {
 			for (const row of repositories.listAnnouncements('pending')) {
 				const result = await this.announce(row);
 
+				if (result.skipped) {
+					// Another instance owns this row right now.
+					continue;
+				}
+
 				if (result.ok) {
 					announced++;
 					continue;
@@ -563,26 +568,53 @@ export class PublicQuestNotifier {
 	/** Posts one pending announcement. Never throws. */
 	private async announce(
 		row: AnnouncementRow,
-	): Promise<{ ok: boolean; rateLimited: boolean }> {
+	): Promise<{
+		ok: boolean;
+		rateLimited: boolean;
+		skipped?: boolean;
+	}> {
 		const nonce = randomUUID();
 		const { repositories } = this.options;
+		const retry = row.attempts > 0 || Boolean(row.reconcile_nonce);
 
+		// Claim first. A second instance scanning the same database cannot
+		// claim the same pending row while this nonce is fresh, so even a
+		// deploy overlap cannot post the quest twice.
 		try {
-			repositories.beginAnnouncementAttempt(row.quest_id, nonce);
+			if (!repositories.claimAnnouncement(row.quest_id, nonce)) {
+				Logger.info(
+					`[QUEST MONITOR] announcement for ${row.quest_id} is already claimed - skipping a duplicate send.`,
+				);
+				return { ok: false, rateLimited: false, skipped: true };
+			}
 		} catch (error) {
 			Logger.warn(
-				`[QUEST MONITOR] could not record the attempt for ${
+				`[QUEST MONITOR] could not claim the announcement for ${
 					row.quest_id
 				}: ${(error as Error).message}`,
 			);
+			try {
+				repositories.markAnnouncementFailure(
+					row.quest_id,
+					(error as Error).message,
+				);
+			} catch {
+				// The row may have been removed by a restore.
+			}
+			return { ok: false, rateLimited: false };
 		}
 
 		try {
 			const detail = await this.source().require(row.quest_id);
 
 			// If the message went out but the DB write failed, the nonce (or
-			// the legacy quest id) is found in channel history. No repost.
-			const existing = await this.findExistingMessage(nonce, row.quest_id);
+			// the legacy quest id) is found in channel history. Retries search
+			// the whole recent burst, not just the last 50 messages.
+			const existing = await this.findExistingMessage(
+				nonce,
+				row.quest_id,
+				retry,
+			);
 			if (existing) {
 				repositories.markAnnouncementAnnounced(
 					row.quest_id,
@@ -640,6 +672,7 @@ export class PublicQuestNotifier {
 	private async findExistingMessage(
 		nonce: string,
 		questId: string,
+		deep = false,
 	): Promise<{ messageId: string; channelId: string } | null> {
 		if (this.options.reconciler) {
 			return this.options.reconciler(nonce, questId);
@@ -652,20 +685,34 @@ export class PublicQuestNotifier {
 		const channel = await client.channels.fetch(channelId);
 		if (!channel || !('messages' in channel)) return null;
 
-		const messages = await channel.messages.fetch({ limit: 50 });
+		// A fresh attempt only needs the newest page. A retry must also see
+		// messages from an earlier batch, otherwise a failed DB write would be
+		// followed by a second post of the same quest.
+		const maxPages = deep ? 20 : 1;
+		let before: string | undefined;
 
-		for (const message of messages.values()) {
-			const footers = message.embeds
-				.map((embed) => embed.footer?.text ?? '')
-				.join(' ');
+		for (let page = 0; page < maxPages; page++) {
+			const messages = await channel.messages.fetch({
+				limit: 100,
+				...(before ? { before } : {}),
+			});
+			if (messages.size === 0) break;
 
-			if (
-				footers.includes(nonce) ||
-				footers.includes(`Quest ID ${questId}`) ||
-				footers.includes(`Quest ID: ${questId}`)
-			) {
-				return { messageId: message.id, channelId };
+			for (const message of messages.values()) {
+				const footers = message.embeds
+					.map((embed) => embed.footer?.text ?? '')
+					.join(' ');
+
+				if (
+					footers.includes(nonce) ||
+					footers.includes(`Quest ID ${questId}`) ||
+					footers.includes(`Quest ID: ${questId}`)
+				) {
+					return { messageId: message.id, channelId };
+				}
 			}
+
+			before = messages.last()?.id;
 		}
 
 		return null;

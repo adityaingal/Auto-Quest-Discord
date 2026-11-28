@@ -415,10 +415,13 @@ one-time catch-up promotes baseline rows that are still publicly available,
 so an existing catalogue does not look like "no new quests". Later new quest
 ids are announced once, using `quest_announcements` as the authoritative
 dedupe.
-Before each send a random nonce is stored on the row and written into the
-embed footer; if the send succeeds but the database write fails, the next scan
-finds the message in channel history and reconciles instead of posting a
-duplicate. Rate limits (HTTP 429) leave the row `pending` for a later retry.
+Before each send a random nonce is atomically claimed on the row and written
+into the embed footer. A second bot instance or an overlapping deploy cannot
+claim the same pending row while that lease is fresh, so it skips the send
+instead of duplicating it. If the send succeeds but the database write fails,
+the next scan searches the recent channel history (up to 20 pages) and
+reconciles instead of posting a duplicate. Rate limits (HTTP 429) leave the
+row `pending` for a later retry once the lease expires.
 Changing the public channel cannot resurrect old announcements because the
 database row is the dedupe, not channel memory. Published metadata changes
 edit the same message only when its public fingerprint changes; a legacy
