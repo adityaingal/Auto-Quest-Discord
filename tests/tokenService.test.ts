@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MessageFlags } from 'discord.js';
 import { Database } from '../bot/database';
 import { Repositories } from '../bot/database/repositories';
 import { TokenService } from '../bot/services/tokenService';
@@ -221,4 +222,53 @@ test('purging a user removes their tokens but keeps legacy tokens', () => {
 test('/token add is available to every user', async () => {
 	const { tokenCommand } = await import('../bot/commands/token');
 	assert.equal(tokenCommand.data.toJSON().default_member_permissions, undefined);
+});
+
+test('/token add checks membership first and stores nothing for non-members', async () => {
+	const { tokenCommand } = await import('../bot/commands/token');
+	const replies: Record<string, unknown>[] = [];
+	let addCalls = 0;
+
+	const services = {
+		membershipService: {
+			verify: async () => ({ allowed: false, status: 'not-member' }),
+			denial: () => ({ embeds: [], components: [] }),
+		},
+		tokenService: {
+			add: async () => {
+				addCalls++;
+				throw new Error('must not be called');
+			},
+		},
+	} as never;
+
+	const values: Record<string, string> = {
+		label: 'main',
+		token: 'not-stored',
+		type: 'user',
+	};
+	const interaction = {
+		member: null,
+		options: {
+			getSubcommandGroup: () => null,
+			getSubcommand: () => 'add',
+			getString: (name: string) => values[name] ?? null,
+		},
+		reply: async (payload: Record<string, unknown>) => {
+			replies.push(payload);
+		},
+		isRepliable: () => true,
+	} as never;
+
+	await tokenCommand.execute({
+		interaction,
+		services,
+		userId: 'outsider',
+		guildId: 'other-guild',
+		scope: { userId: 'outsider', isOperator: false },
+	} as never);
+
+	assert.equal(addCalls, 0);
+	assert.equal(replies.length, 1);
+	assert.equal(replies[0].flags, MessageFlags.Ephemeral);
 });

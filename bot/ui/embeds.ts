@@ -855,7 +855,7 @@ export function webhookBackupEmbed(input: {
 		.setTimestamp();
 }
 
-/** Shown when DM access is blocked by the mandatory guild membership rule. */
+/** Shown when access is blocked by the mandatory guild membership rule. */
 export function membershipRequiredEmbed(
 	inviteUrl: string | null,
 ): EmbedBuilder {
@@ -865,15 +865,17 @@ export function membershipRequiredEmbed(
 		.setColor(COLORS.warning)
 		.setTitle('SERVER MEMBERSHIP REQUIRED')
 		.setDescription(
-			`You must join **the support server** before you can use the bot in DMs.${
-				invite ? `\n\nJoin: ${invite}` : '\n\nAsk the bot owner for an invite.'
-			}`,
+			`Joining **the support server** is compulsory before you can use this bot, including \`/token add\`.${
+				invite
+					? `\n\nJoin here: ${invite}`
+					: '\n\nAsk the bot owner for an invite.'
+			}\n\nJoin the server, then run the command again.`,
 		)
 		.addFields({
 			name: 'Why?',
 			value:
-				'DM commands are limited to members of the community server. ' +
-				'Joining once is enough - leaving and rejoining is detected automatically.',
+				'Every bot command is limited to members of the community server. ' +
+				'Joining once is enough - leaving is detected automatically.',
 		})
 		.setFooter({ text: ANNOUNCEMENT_BRAND })
 		.setTimestamp();

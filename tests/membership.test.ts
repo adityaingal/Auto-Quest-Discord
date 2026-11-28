@@ -62,7 +62,7 @@ test('verification is skipped when the feature is off', async () => {
 	h.db.close();
 });
 
-test('a successful REST lookup grants DM access and stores real membership', async () => {
+test('a successful REST lookup grants bot access and stores real membership', async () => {
 	const h = harness({
 		fetchMember: async () => ({ joinedAt: '2026-01-01T00:00:00.000Z' }),
 	});
@@ -181,11 +181,18 @@ test('gateway join/leave events and periodic reconciliation catch missed leaves'
 	h.db.close();
 });
 
-test('denial only offers a verified Discord invite', () => {
+test('denial offers a verified invite and says joining is compulsory', () => {
 	const h = harness();
 	const payload = h.service.denial();
 	const json = JSON.stringify(payload.components.map((row) => row.toJSON()));
+	const description = JSON.stringify(
+		payload.embeds.map((embed) => embed.toJSON()),
+	);
+
 	assert.ok(json.includes('https://discord.gg/abc'));
+	assert.ok(json.includes('Join Server'));
+	assert.match(description, /compulsory/i);
+	assert.match(description, /token add/i);
 	assert.equal(payload.embeds.length, 1);
 	h.db.close();
 });

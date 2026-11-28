@@ -217,8 +217,8 @@ Required: `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_ID`, `ENCRYPTION_KEY`.
 | `QUEST_IMAGES_ENABLED` | no | `true` | Show the official Discord banner/thumbnail in announcements |
 | `QUEST_VIDEOS_ENABLED` | no | `true` | Show a verified official promo-video link when Discord published one |
 | `QUEST_MEDIA_FALLBACK` | no | `neutral` (`omit` here) | `neutral` adds a factual "no media published" field; `omit` adds nothing |
-| `REQUIRED_GUILD_ID` | no | — | Presence implicitly enables mandatory membership for DM commands |
-| `REQUIRED_GUILD_INVITE` | no | — | https Discord invite shown when DM access is denied |
+| `REQUIRED_GUILD_ID` | no | — | Presence implicitly enables mandatory membership for every command (`1506257042774556703` here) |
+| `REQUIRED_GUILD_INVITE` | no | — | https Discord invite shown when access is denied (`https://discord.gg/kQP9YKqg37` here) |
 | `MEMBERSHIP_VERIFICATION_ENABLED` | no | follows `REQUIRED_GUILD_ID` | Explicit on/off. On without a guild is a startup error |
 | `MEMBERSHIP_VERIFY_INTERVAL_MINUTES` | no | `60` | Periodic membership reconciliation |
 | `MEMBERSHIP_MEMBER_EVENTS` | no | `false` | Opt in to gateway join/leave events (needs Server Members intent in the Developer Portal) |

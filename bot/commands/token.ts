@@ -40,6 +40,20 @@ const base = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, userId } = context;
+
+				// Joining the required server is compulsory before any token
+				// can be registered, including in guild channels.
+				const membership = await services.membershipService.verify(
+					userId,
+				);
+				if (!membership.allowed) {
+					await interaction.reply({
+						...services.membershipService.denial(),
+						flags: MessageFlags.Ephemeral,
+					});
+					return;
+				}
+
 				const privileged = isAdmin({
 					services,
 					userId,

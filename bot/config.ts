@@ -67,8 +67,8 @@ export type Config = {
 	/** QUEST_MEDIA_FALLBACK - neutral branding or no media block. */
 	questMediaFallback: 'neutral' | 'omit';
 	/**
-	 * Mandatory guild membership for DM commands. Setting REQUIRED_GUILD_ID
-	 * enables it unless explicitly switched off.
+	 * Mandatory guild membership for every bot command. Setting
+	 * REQUIRED_GUILD_ID enables it unless explicitly switched off.
 	 */
 	membershipVerificationEnabled: boolean;
 	requiredGuildId: string | null;

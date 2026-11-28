@@ -1,7 +1,7 @@
 # Upgrade Plan — Quest Completer v2.2
 
 Written before any edit. Scope: automatic new-quest announcements with media,
-mandatory guild membership for DM usage, and full integration with the
+mandatory guild membership for all commands, and full integration with the
 existing database/webhook architecture.
 
 > Superseded source detail: public announcements now use the documented public

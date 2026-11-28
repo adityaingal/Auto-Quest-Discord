@@ -130,6 +130,18 @@ Run `/quest panel` (or `/quest access` first to link your account):
 
 ---
 
+## Required server
+
+Joining `https://discord.gg/kQP9YKqg37` is compulsory before using the bot.
+Every slash command, button and `/token add` first performs a live membership
+check. Members can use the bot normally; non-members receive an ephemeral
+**SERVER MEMBERSHIP REQUIRED** embed with a **Join Server** button and the
+invite, and no token is stored. After joining, run the command again. The bot
+account must also be present in that server; otherwise the REST membership
+lookup denies everyone.
+
+---
+
 ## Public quest announcements
 
 When `PUBLIC_QUEST_CHANNEL_ID` is set, the bot scans the documented public
@@ -372,6 +384,9 @@ The scope is passed explicitly down to the services. There is no global
 | `QUEST_IMAGES_ENABLED` | no | `true` | show verified official banners/thumbnails |
 | `QUEST_VIDEOS_ENABLED` | no | `true` | show verified official promo-video links |
 | `QUEST_MEDIA_FALLBACK` | no | `neutral` | `neutral` adds a factual "no media published" field; `omit` adds none (`omit` in this deployment) |
+| `REQUIRED_GUILD_ID` | no | - | joining this server is compulsory for every command (`1506257042774556703` in this deployment) |
+| `REQUIRED_GUILD_INVITE` | no | - | invite link shown when membership is missing (`https://discord.gg/kQP9YKqg37` in this deployment) |
+| `MEMBERSHIP_VERIFICATION_ENABLED` | no | follows `REQUIRED_GUILD_ID` | explicit on/off for the compulsory membership check |
 | `AUTO_PILOT` | no | `true` | runs the runnable quests automatically - `false` switches it off |
 | `AUTO_PILOT_INTERVAL_SECONDS` | no | `10` | seconds between two auto-pilot sweeps (minimum 10) |
 | `USER_TOKEN` | no | - | a Discord **user** token for the operator - gives access to the live quests and the automation |

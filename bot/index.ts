@@ -31,16 +31,15 @@ function isOperator(
 }
 
 /**
- * One gate for DM commands. Guild commands are untouched; a DM is only
- * allowed after an authoritative membership result. Anything uncertain
- * (403, 429, timeout, unavailable guild) denies.
+ * One gate for every command and component. Membership is compulsory even
+ * when the bot is used inside another guild: a live REST result must confirm
+ * the user joined the required server. Anything uncertain (403, 429,
+ * timeout, unavailable guild) denies.
  */
-async function denyDmIfNotMember(
+async function denyIfNotMember(
 	interaction: Interaction,
 	services: ReturnType<typeof createServices>,
 ): Promise<boolean> {
-	if (interaction.guildId) return false;
-
 	const decision = await services.membershipService.verify(
 		interaction.user.id,
 	);
@@ -95,9 +94,9 @@ async function main(): Promise<void> {
 	 */
 	client.on('messageCreate', async (message) => {
 		try {
-			// Only DM commands need the gate; ordinary chat is not touched.
+			// Every prefix command needs the membership gate, in DMs and in
+			// guild channels. Ordinary chat is not touched.
 			if (
-				!message.guild &&
 				!message.author.bot &&
 				message.content.trim().startsWith(services.config.prefix)
 			) {
@@ -156,7 +155,7 @@ async function main(): Promise<void> {
 					return;
 				}
 
-				if (await denyDmIfNotMember(interaction, services)) {
+				if (await denyIfNotMember(interaction, services)) {
 					return;
 				}
 

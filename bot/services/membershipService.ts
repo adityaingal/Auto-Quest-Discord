@@ -52,7 +52,7 @@ const NOT_MEMBER_CACHE_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 
 /**
- * Mandatory guild membership for DM usage.
+ * Mandatory guild membership for every bot command.
  *
  * The REST lookup is authoritative: a cached value only short-circuits a
  * *positive* result for a few seconds. 404 is a real "not a member"; 403,
@@ -100,7 +100,7 @@ export class MembershipService {
 		this.cache.delete(userId);
 	}
 
-	/** Verifies membership before a DM command is allowed to run. */
+	/** Verifies membership before any command is allowed to run. */
 	async verify(userId: string): Promise<MembershipDecision> {
 		const settings = this.settings();
 

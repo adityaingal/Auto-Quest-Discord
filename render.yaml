@@ -43,11 +43,11 @@ services:
       - key: QUEST_MEDIA_FALLBACK
         value: omit
       - key: REQUIRED_GUILD_ID
-        sync: false
+        value: '1506257042774556703'
       - key: REQUIRED_GUILD_INVITE
-        sync: false
+        value: https://discord.gg/kQP9YKqg37
       - key: MEMBERSHIP_VERIFICATION_ENABLED
-        sync: false
+        value: 'true'
       - key: MEMBERSHIP_VERIFY_INTERVAL_MINUTES
         value: '60'
       - key: MEMBERSHIP_MEMBER_EVENTS
