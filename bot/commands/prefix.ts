@@ -80,6 +80,10 @@ const PREFIX_HELP = [
 	'`!whitelist enable` / `!whitelist disable` - turn the restriction on or off',
 	'`!whitelist sync` - add every server the bot is in to the whitelist',
 	'',
+	'Developer (owner + admins):',
+	'`!dev guildlist` - list servers the bot is in (with IDs)',
+	'`!guildlist` - alias for `!dev guildlist`',
+	'',
 	'Automation (owner + admins):',
 	'`!quest auto <quest>` - complete one quest with the operator accounts',
 	'`!quest all [stop]` - run every account, or stop the running queue',
@@ -175,6 +179,19 @@ export async function handlePrefixCommand(
 			case 'whitelist': {
 				const [sub, ...args] = rest;
 				await handleWhitelist(message, services, args, sub);
+				return;
+			}
+
+			case 'dev':
+			case 'developer': {
+				const [sub, ...args] = rest;
+				await handleDeveloper(message, services, args, sub);
+				return;
+			}
+
+			case 'guildlist':
+			case 'guilds': {
+				await handleGuildList(message, services);
 				return;
 			}
 
@@ -1030,6 +1047,70 @@ async function handleWhitelist(
 		default:
 			await message.reply(
 				'Usage: `!whitelist list|add|remove|role|enable|disable|sync` - use `!help` for the details.',
+			);
+	}
+}
+
+async function handleGuildList(
+	message: Message,
+	services: Services,
+): Promise<void> {
+	const guilds = (await services.client.rest.get('/users/@me/guilds')) as
+		| { id: string; name?: string }[]
+		| null;
+
+	const list = (guilds ?? []).map((guild) => ({
+		id: guild.id,
+		name: guild.name?.trim() || '(unknown name)',
+	}));
+
+	if (list.length === 0) {
+		await reply(message, infoEmbed('GUILD LIST', 'The bot is not in any servers.'));
+		return;
+	}
+
+	const lines = list.map(
+		(guild, index) => `${index + 1}. ${guild.name} — \`${guild.id}\``,
+	);
+
+	const chunks: string[] = [];
+	let current = '';
+
+	for (const line of lines) {
+		const next = current ? `${current}\n${line}` : line;
+		if (next.length > 3800) {
+			if (current) chunks.push(current);
+			current = line;
+		} else {
+			current = next;
+		}
+	}
+	if (current) chunks.push(current);
+
+	for (let index = 0; index < chunks.length; index++) {
+		const title =
+			chunks.length === 1
+				? `GUILD LIST (${list.length})`
+				: `GUILD LIST (${list.length}) — ${index + 1}/${chunks.length}`;
+		await reply(message, infoEmbed(title, chunks[index]));
+	}
+}
+
+async function handleDeveloper(
+	message: Message,
+	services: Services,
+	_args: string[],
+	sub: string | undefined,
+): Promise<void> {
+	switch ((sub ?? '').toLowerCase()) {
+		case 'guildlist':
+		case 'guilds':
+		case 'servers':
+			await handleGuildList(message, services);
+			return;
+		default:
+			await message.reply(
+				'Usage: `!dev guildlist` (alias: `!guildlist`).',
 			);
 	}
 }
