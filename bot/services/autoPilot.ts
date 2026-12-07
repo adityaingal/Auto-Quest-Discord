@@ -160,11 +160,18 @@ export class AutoPilot {
 		trigger: SweepTrigger,
 	): Promise<void> {
 		const failures = summary.results.filter((entry) => !entry.finished);
+		const realFailures = failures.filter(
+			(entry) => entry.message !== 'The queue was stopped.',
+		);
+		const stopped = failures.length - realFailures.length;
 		const signature = [
 			summary.completed,
 			summary.failed,
 			summary.skipped,
-			...failures.map((entry) => `${entry.account}:${entry.quest}:${entry.message}`),
+			...realFailures.map(
+				(entry) => `${entry.account}:${entry.quest}:${entry.message}`,
+			),
+			stopped,
 		].join('|');
 
 		const now = Date.now();
@@ -177,17 +184,20 @@ export class AutoPilot {
 			(signature === this.lastSignature ||
 				now - this.lastReportAt < this.quietMs);
 
-		const shown = failures.slice(0, 8);
-		const hidden = failures.length - shown.length;
+		const shown = realFailures.slice(0, 8);
+		const hidden = realFailures.length - shown.length;
 
 		const lines = [
-			`🤖 **Auto-pilot sweep** (${trigger})`,
-			`Completed: **${summary.completed}** · Failed: **${summary.failed}** · Skipped: **${summary.skipped}**`,
+			`??? **Auto-pilot sweep** (${trigger})`,
+			`Completed: **${summary.completed}** ? Failed: **${summary.failed}** ? Skipped: **${summary.skipped}**`,
 			...shown.map(
 				(entry) =>
-					`⚠️ \`${entry.account}\` - ${entry.quest}: ${entry.message}`,
+					`- \`${entry.account}\` - ${entry.quest}: ${entry.message}`,
 			),
-			...(hidden > 0 ? [`…and ${hidden} more failure(s)`] : []),
+			...(hidden > 0 ? [`?and ${hidden} more failure(s)`] : []),
+			...(stopped > 0 && shown.length === 0
+				? [`${stopped} quest(s) were stopped before completion.`]
+				: []),
 		];
 
 		// The log always gets the result - the channel gets it unless the

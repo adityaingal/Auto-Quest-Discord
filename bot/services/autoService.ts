@@ -876,9 +876,26 @@ export class AutoService {
 				]),
 			);
 
-			// Every quest of every account starts now - they run in parallel.
-			const results = await Promise.all(
-				jobs.map(async (job, index) => {
+			// Run quests with limited concurrency to avoid Discord rate limits.
+			// Video/play quests are long-running, so a small pool keeps
+			// throughput reasonable without hammering the API.
+			const concurrency = Math.max(1, Math.min(2, jobs.length));
+			const results: AutoRunSummary['results'] = new Array(jobs.length);
+			let nextIndex = 0;
+
+			const worker = async (): Promise<void> => {
+				for (;;) {
+					const index = nextIndex++;
+					if (index >= jobs.length) return;
+
+					const job = jobs[index];
+
+					// Stagger starts slightly so parallel workers don't fire
+					// their first requests in the same instant.
+					if (index > 0) {
+						await sleep(1500);
+					}
+
 					const result = await this.runWithSession(
 						scope,
 						job.quest,
@@ -894,13 +911,17 @@ export class AutoService {
 							),
 					);
 
-					return {
+					results[index] = {
 						quest: job.quest.config.messages.quest_name,
 						account: job.account,
 						message: result.message,
 						finished: result.finished,
 					};
-				}),
+				}
+			};
+
+			await Promise.all(
+				Array.from({ length: concurrency }, () => worker()),
 			);
 
 			for (const result of results) {

@@ -66,6 +66,40 @@ export type UserSessionResult<T> = {
 	error: string | null;
 };
 
+const MAX_RATE_LIMIT_RETRIES = 3;
+const MAX_TRANSIENT_RETRIES = 2;
+const MAX_RETRY_DELAY_MS = 30_000;
+const DEFAULT_RETRY_DELAY_MS = 1000;
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(
+	response: Response,
+	raw: string,
+): number | null {
+	// Discord returns retry_after in seconds (can be fractional) in the body.
+	try {
+		const parsed = JSON.parse(raw) as { retry_after?: number };
+		if (typeof parsed.retry_after === 'number' && Number.isFinite(parsed.retry_after)) {
+			return Math.max(0, parsed.retry_after * 1000);
+		}
+	} catch {
+		// fall through to header
+	}
+
+	const header = response.headers.get('retry-after');
+	if (header) {
+		const seconds = Number(header);
+		if (Number.isFinite(seconds)) {
+			return Math.max(0, seconds * 1000);
+		}
+	}
+
+	return null;
+}
+
 /**
  * A user-session REST client. It sends the desktop client fingerprint and
  * drops the "Bot " prefix that discord.js adds by default.
@@ -85,38 +119,89 @@ export class UserSession {
 		route: string,
 		body?: unknown,
 	): Promise<UserSessionResult<T>> {
-		try {
-			const response = await fetch(
-				`https://discord.com/api/v10${route}`,
-				{
-					method: method.toUpperCase(),
-					headers: buildHeaders(this.token),
-					body: body === undefined ? undefined : JSON.stringify(body),
-				},
-			);
+		let rateLimitRetries = 0;
+		let transientRetries = 0;
 
-			if (!response.ok) {
-				const raw = await response.text();
+		for (;;) {
+			try {
+				const response = await fetch(
+					`https://discord.com/api/v10${route}`,
+					{
+						method: method.toUpperCase(),
+						headers: buildHeaders(this.token),
+						body: body === undefined ? undefined : JSON.stringify(body),
+					},
+				);
+
+				if (response.status === 429) {
+					const raw = await response.text();
+					const retryAfterMs = Math.min(
+						MAX_RETRY_DELAY_MS,
+						parseRetryAfterMs(response, raw) ?? DEFAULT_RETRY_DELAY_MS,
+					);
+
+					if (rateLimitRetries < MAX_RATE_LIMIT_RETRIES) {
+						rateLimitRetries++;
+						await sleep(retryAfterMs);
+						continue;
+					}
+
+					return {
+						ok: false,
+						status: response.status,
+						data: null,
+						error:
+							extractMessage(raw) ??
+							`You are being rate limited. Retry after ${Math.ceil(retryAfterMs / 1000)}s.`,
+					};
+				}
+
+				if (response.status >= 500 && response.status <= 599) {
+					const raw = await response.text();
+
+					if (transientRetries < MAX_TRANSIENT_RETRIES) {
+						transientRetries++;
+						await sleep(DEFAULT_RETRY_DELAY_MS * transientRetries);
+						continue;
+					}
+
+					return {
+						ok: false,
+						status: response.status,
+						data: null,
+						error: extractMessage(raw) ?? `HTTP ${response.status}`,
+					};
+				}
+
+				if (!response.ok) {
+					const raw = await response.text();
+
+					return {
+						ok: false,
+						status: response.status,
+						data: null,
+						error: extractMessage(raw) ?? `HTTP ${response.status}`,
+					};
+				}
+
+				const text = await response.text();
+				const data = text ? (JSON.parse(text) as T) : (null as T);
+
+				return { ok: true, status: response.status, data, error: null };
+			} catch (error) {
+				if (transientRetries < MAX_TRANSIENT_RETRIES) {
+					transientRetries++;
+					await sleep(DEFAULT_RETRY_DELAY_MS * transientRetries);
+					continue;
+				}
 
 				return {
 					ok: false,
-					status: response.status,
+					status: 0,
 					data: null,
-					error: extractMessage(raw) ?? `HTTP ${response.status}`,
+					error: (error as Error).message,
 				};
 			}
-
-			const text = await response.text();
-			const data = text ? (JSON.parse(text) as T) : (null as T);
-
-			return { ok: true, status: response.status, data, error: null };
-		} catch (error) {
-			return {
-				ok: false,
-				status: 0,
-				data: null,
-				error: (error as Error).message,
-			};
 		}
 	}
 
