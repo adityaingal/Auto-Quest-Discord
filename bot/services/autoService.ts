@@ -35,6 +35,14 @@ const AUTOMATABLE: AutoTaskType[] = [
 	QuestTaskType.WATCH_VIDEO,
 	QuestTaskType.WATCH_VIDEO_ON_MOBILE,
 	QuestTaskType.PLAY_ON_DESKTOP,
+	QuestTaskType.STREAM_ON_DESKTOP,
+	QuestTaskType.PLAY_ACTIVITY,
+];
+
+const HEARTBEAT_TASKS: AutoTaskType[] = [
+	QuestTaskType.PLAY_ON_DESKTOP,
+	QuestTaskType.STREAM_ON_DESKTOP,
+	QuestTaskType.PLAY_ACTIVITY,
 ];
 
 /** How many seconds of video progress are sent per request. */
@@ -636,10 +644,11 @@ export class AutoService {
 			);
 		}
 
-		if (taskType === 'PLAY_ON_DESKTOP') {
-			return this.runPlayQuest(
+		if (HEARTBEAT_TASKS.includes(taskType)) {
+			return this.runHeartbeatQuest(
 				scope,
 				quest,
+				taskType,
 				target,
 				session,
 				report,
@@ -760,22 +769,39 @@ export class AutoService {
 		};
 	}
 
-	private async runPlayQuest(
+	private async runHeartbeatQuest(
 		scope: AccountScope,
 		quest: QuestPayload,
+		taskType: AutoTaskType,
 		target: number,
 		session: UserSession,
 		report: (value: number, state: AutoProgress['state']) => void,
 	): Promise<AutoRunResult> {
-		const applicationId = quest.config.application.id;
+		const applicationId = quest.config.application?.id;
+		if (!applicationId) {
+			return {
+				finished: false,
+				progress: 0,
+				target,
+				taskType,
+				message: 'This quest has no application id, so it cannot be automated.',
+			};
+		}
+
+		const readProgress = (status: unknown): number => {
+			const progress = (status as {
+				progress?: Record<string, { value?: number }>;
+			} | null)?.progress?.[taskType]?.value;
+			return typeof progress === 'number' ? progress : 0;
+		};
 
 		for (;;) {
 			if (this.isStopping(scope)) {
 				return {
 					finished: false,
-					progress: 0,
+					progress: readProgress(null),
 					target,
-					taskType: 'PLAY_ON_DESKTOP',
+					taskType,
 					message: 'The queue was stopped.',
 				};
 			}
@@ -791,7 +817,7 @@ export class AutoService {
 					finished: false,
 					progress: 0,
 					target,
-					taskType: 'PLAY_ON_DESKTOP',
+					taskType,
 					message: `The heartbeat was rejected: ${
 						response.error ?? response.status
 					}`,
@@ -801,9 +827,9 @@ export class AutoService {
 			const status = response.data as {
 				completed_at?: string | null;
 				progress?: Record<string, { value: number }>;
-			};
+			} | null;
 
-			const progress = status?.progress?.PLAY_ON_DESKTOP?.value ?? 0;
+			const progress = readProgress(status);
 			report(progress, 'running');
 
 			if (status?.completed_at) {
@@ -814,12 +840,12 @@ export class AutoService {
 					finished: true,
 					progress: target,
 					target,
-					taskType: 'PLAY_ON_DESKTOP',
+					taskType,
 					message: `The quest "${quest.config.messages.quest_name}" is completed. Claim the reward in the Discord client.`,
 				};
 			}
 
-			Logger.info(`Heartbeat ${quest.id}: ${progress}/${target}s`);
+			Logger.info(`Heartbeat ${quest.id} (${taskType}): ${progress}/${target}s`);
 
 			await sleep(60_000);
 		}
