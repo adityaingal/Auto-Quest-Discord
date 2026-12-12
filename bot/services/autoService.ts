@@ -277,10 +277,16 @@ export class AutoService {
 	}
 
 	static mergedTasks(quest: QuestPayload): Record<string, { target: number }> {
-		return {
-			...(quest.config.task_config?.tasks ?? {}),
-			...(quest.config.task_config_v2?.tasks ?? {}),
-		};
+		const v2 = quest.config.task_config_v2?.tasks;
+		const v1 = quest.config.task_config?.tasks;
+		// Prefer task_config_v2 when it has tasks (matches Discord client behavior).
+		if (v2 && Object.keys(v2).length > 0) {
+			return { ...(v1 ?? {}), ...v2 };
+		}
+		if (v1 && Object.keys(v1).length > 0) {
+			return { ...v1, ...(v2 ?? {}) };
+		}
+		return {};
 	}
 
 	/**
@@ -293,14 +299,56 @@ export class AutoService {
 		target: number;
 	} {
 		const tasks = AutoService.mergedTasks(quest);
+		const keys = Object.keys(tasks);
 
+		// Exact automatable keys first (preferred order).
 		for (const type of AUTOMATABLE) {
 			if (tasks[type]) {
 				return { type, target: tasks[type].target ?? 0 };
 			}
 		}
 
-		const first = Object.keys(tasks)[0];
+		// Fallback for variant key names (e.g. VIDEO_* / PLAY_ON_DESKTOP_*).
+		const byPrefix = (
+			predicate: (key: string) => boolean,
+			mapTo: AutoTaskType,
+		): { type: AutoTaskType; target: number } | null => {
+			const key = keys.find(predicate);
+			if (!key) return null;
+			return { type: mapTo, target: tasks[key]?.target ?? 0 };
+		};
+
+		const video = byPrefix(
+			(key) => key.includes('VIDEO') && !key.includes('MOBILE'),
+			QuestTaskType.WATCH_VIDEO as AutoTaskType,
+		);
+		if (video) return video;
+
+		const mobileVideo = byPrefix(
+			(key) => key.includes('VIDEO') && key.includes('MOBILE'),
+			QuestTaskType.WATCH_VIDEO_ON_MOBILE as AutoTaskType,
+		);
+		if (mobileVideo) return mobileVideo;
+
+		const playDesktop = byPrefix(
+			(key) => key.startsWith('PLAY') && key.includes('DESKTOP'),
+			QuestTaskType.PLAY_ON_DESKTOP as AutoTaskType,
+		);
+		if (playDesktop) return playDesktop;
+
+		const streamDesktop = byPrefix(
+			(key) => key.startsWith('STREAM') && key.includes('DESKTOP'),
+			QuestTaskType.STREAM_ON_DESKTOP as AutoTaskType,
+		);
+		if (streamDesktop) return streamDesktop;
+
+		const activity = byPrefix(
+			(key) => key.includes('ACTIVITY'),
+			QuestTaskType.PLAY_ACTIVITY as AutoTaskType,
+		);
+		if (activity) return activity;
+
+		const first = keys[0];
 		return {
 			type: (first as AutoTaskType) ?? null,
 			target: first ? (tasks[first].target ?? 0) : 0,
@@ -444,47 +492,91 @@ export class AutoService {
 		scope: AccountScope,
 		options: RunAllOptions = {},
 	): Promise<QueueJob[]> {
+		const plan = await this.planQueueDetailed(scope, options);
+		return plan.jobs;
+	}
+
+	async planQueueDetailed(
+		scope: AccountScope,
+		options: RunAllOptions = {},
+	): Promise<{
+		jobs: QueueJob[];
+		accounts: string[];
+		errors: string[];
+		available: number;
+		runnable: number;
+		unsupported: { account: string; quest: string; taskType: string | null }[];
+	}> {
 		const entries = this.targetSessions(scope, options.account);
-		if (entries.length === 0) return [];
+		if (entries.length === 0) {
+			return { jobs: [], accounts: [], errors: ['No user sessions are configured for this scope.'], available: 0, runnable: 0, unsupported: [] };
+		}
 
 		const lists = await Promise.all(
 			entries.map(async (entry) => {
 				const response = await entry.session.listQuests();
 
 				if (!response.ok || !response.data) {
-					Logger.warn(
-						`User session "${entry.label}" could not read the quests: ${
-							response.error ?? response.status
-						}`,
-					);
-
+					const message = `User session "${entry.label}" could not read the quests: ${response.error ?? response.status}`;
+					Logger.warn(message);
 					return {
 						account: entry.label,
 						quests: [] as QuestPayload[],
+						error: message,
 					};
 				}
 
 				return {
 					account: entry.label,
 					quests: response.data.quests ?? [],
+					error: null as string | null,
 				};
 			}),
 		);
 
 		const jobs: QueueJob[] = [];
+		const unsupported: { account: string; quest: string; taskType: string | null }[] = [];
+		let available = 0;
+		let runnable = 0;
+		const errors = lists
+			.map((list) => list.error)
+			.filter((value): value is string => Boolean(value));
 
 		for (const list of lists) {
 			for (const quest of list.quests) {
-				if (!AutoService.isRunnable(quest)) continue;
+				available++;
+				if (!AutoService.isRunnable(quest)) {
+					const task = AutoService.resolveTask(quest);
+					// Only report quests that are not completed/expired but still unsupported.
+					const expired = quest.config.expires_at
+						? new Date(quest.config.expires_at).getTime() <= Date.now()
+						: false;
+					const completed = Boolean(quest.user_status?.completed_at);
+					if (!expired && !completed) {
+						unsupported.push({
+							account: list.account,
+							quest: quest.config.messages.quest_name,
+							taskType: task.type,
+						});
+					}
+					continue;
+				}
 				if (options.quest && !AutoService.matchesQuest(quest, options.quest)) {
 					continue;
 				}
-
+				runnable++;
 				jobs.push({ account: list.account, quest });
 			}
 		}
 
-		return jobs;
+		return {
+			jobs,
+			accounts: entries.map((entry) => entry.label),
+			errors,
+			available,
+			runnable,
+			unsupported,
+		};
 	}
 
 	/**

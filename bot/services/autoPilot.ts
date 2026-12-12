@@ -121,11 +121,32 @@ export class AutoPilot {
 
 		this.sweeping = true;
 		try {
-			const plan = await this.options.auto.planQueue(scope);
+			const planInfo = await (this.options.auto as any).planQueueDetailed?.(scope) ?? {
+				jobs: await this.options.auto.planQueue(scope),
+				accounts: [],
+				errors: [],
+				available: 0,
+				runnable: 0,
+				unsupported: [],
+			};
+			const plan = planInfo.jobs ?? [];
 
 			if (plan.length === 0) {
 				if (trigger !== 'interval') {
-					Logger.info('Auto-pilot: nothing to run right now.');
+					const reasons: string[] = [];
+					if (planInfo.errors?.length) reasons.push(`errors=${planInfo.errors.length}`);
+					if (planInfo.unsupported?.length) reasons.push(`unsupported=${planInfo.unsupported.length}`);
+					if ((planInfo.available ?? 0) > 0) reasons.push(`seen=${planInfo.available}`);
+					const suffix = reasons.length ? ` (${reasons.join(', ')})` : '';
+					Logger.info(`Auto-pilot: nothing to run right now.${suffix}`);
+					for (const err of (planInfo.errors ?? []).slice(0, 3)) {
+						Logger.warn(`Auto-pilot: ${err}`);
+					}
+					for (const item of (planInfo.unsupported ?? []).slice(0, 5)) {
+						Logger.info(
+							`Auto-pilot: unsupported quest skipped for ${item.account}: ${item.quest}${item.taskType ? ` [${item.taskType}]` : ''}`,
+						);
+					}
 				}
 				return null;
 			}

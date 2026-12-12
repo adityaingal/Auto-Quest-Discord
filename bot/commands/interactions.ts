@@ -1077,15 +1077,40 @@ export class InteractionRouter {
 			return;
 		}
 
-		const plan = await services.autoService.planQueue(scope, { account });
+		const planInfo = await services.autoService.planQueueDetailed(scope, { account });
+		const plan = planInfo.jobs;
 		const accounts = [...new Set(plan.map((job) => job.account))];
 
 		if (plan.length === 0) {
+			const lines = [
+				`Accounts checked: **${planInfo.accounts.length}**`,
+				`Quests seen: **${planInfo.available}**`,
+				`Runnable: **${planInfo.runnable}**`,
+			];
+
+			if (planInfo.errors.length > 0) {
+				lines.push('', '**Account/session issues:**', ...planInfo.errors.slice(0, 5).map((e) => `- ${e}`));
+			}
+
+			if (planInfo.unsupported.length > 0) {
+				lines.push('', '**Unsupported quest task types (not automatable by this bot):**');
+				for (const item of planInfo.unsupported.slice(0, 10)) {
+					lines.push(`- \`${item.account}\` - ${item.quest}${item.taskType ? ` (${item.taskType})` : ''}`);
+				}
+				if (planInfo.unsupported.length > 10) {
+					lines.push(`- …and ${planInfo.unsupported.length - 10} more`);
+				}
+			}
+
+			if (planInfo.errors.length === 0 && planInfo.unsupported.length === 0) {
+				lines.push('', 'There are no quests available for your accounts right now (or they are already completed/expired).');
+			}
+
 			await interaction.reply({
 				embeds: [
 					infoEmbed(
 						'NOTHING TO DO',
-						'There are no quests available for your accounts right now. The catalogue changes over time - try again later.',
+						lines.join('\n').slice(0, 3900),
 					),
 				],
 				flags: MessageFlags.Ephemeral,
