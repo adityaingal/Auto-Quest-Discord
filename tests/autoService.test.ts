@@ -160,6 +160,34 @@ test('the enabled flag follows the session list', () => {
 	);
 });
 
+test('the automation kill-switch blocks runAll without touching sessions', async () => {
+	const fake = new FakeSession('main', [
+		quest({ WATCH_VIDEO: { target: 40 } }),
+	]);
+	const settings = {
+		readDefaultAccount: () => null,
+		writeDefaultAccount: () => {},
+		automationEnabled: false,
+	};
+	const service = new AutoService(
+		() => [{ label: 'main', session: fake.asSession() }],
+		settings,
+	);
+
+	assert.equal(service.isAutomationEnabled(), false);
+	// Default (no settings) keeps automation enabled.
+	assert.equal(new AutoService(() => []).isAutomationEnabled(), true);
+
+	const summary = await service.runAll(SCOPE);
+	assert.equal(summary.completed, 0);
+	assert.equal(summary.failed, 0);
+	assert.equal(summary.skipped, 0);
+	assert.equal(summary.results.length, 0);
+	// Nothing was sent to Discord.
+	assert.equal(fake.enrolled.length, 0);
+	assert.equal(fake.calls.length, 0);
+});
+
 test('the plan holds the quests of every account', async () => {
 	const first = new FakeSession('first', [quest({ WATCH_VIDEO: { target: 40 } })]);
 	const second = new FakeSession('second', [

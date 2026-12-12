@@ -1137,6 +1137,13 @@ async function handleQuest(
 	}
 
 	if (sub === 'all') {
+		if (!services.autoService.isAutomationEnabled()) {
+			await message.reply(
+				'Quest automation is disabled on this bot (QUEST_AUTOMATION=false) - it is in read-only mode. Quests can be tracked here and completed manually in Discord.',
+			);
+			return;
+		}
+
 		if (!services.autoService.enabled(scope)) {
 			await message.reply(
 				'The automation is disabled. Add an account with `/token add` first.',
@@ -1186,6 +1193,13 @@ async function handleQuest(
 		const questId = args[1];
 		if (!questId) {
 			await message.reply('Usage: `!quest auto <quest id or name>`');
+			return;
+		}
+
+		if (!services.autoService.isAutomationEnabled()) {
+			await message.reply(
+				'Quest automation is disabled on this bot (QUEST_AUTOMATION=false) - it is in read-only mode. Quests can be tracked here and completed manually in Discord.',
+			);
 			return;
 		}
 

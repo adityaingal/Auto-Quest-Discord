@@ -362,6 +362,8 @@ test('the config loads and defaults every optional value', () => {
 	// Auto-pilot: on by default, one sweep every 10 seconds.
 	assert.equal(config.autoPilotEnabled, true);
 	assert.equal(config.autoPilotIntervalSeconds, 10);
+	// Automation kill-switch: on by default.
+	assert.equal(config.questAutomationEnabled, true);
 });
 
 test('the auto-pilot can be switched off and its interval changed', () => {
@@ -380,6 +382,28 @@ test('the auto-pilot can be switched off and its interval changed', () => {
 
 	const on = loadConfig({ ...base, AUTO_PILOT: 'true' });
 	assert.equal(on.autoPilotEnabled, true);
+
+	// Automation kill-switch: false/0/off disable every automation entry
+	// point, unset/true keep the previous behaviour.
+	assert.equal(
+		loadConfig({ ...base, QUEST_AUTOMATION: 'false' })
+			.questAutomationEnabled,
+		false,
+	);
+	assert.equal(
+		loadConfig({ ...base, QUEST_AUTOMATION: '0' }).questAutomationEnabled,
+		false,
+	);
+	assert.equal(
+		loadConfig({ ...base, QUEST_AUTOMATION: 'off' })
+			.questAutomationEnabled,
+		false,
+	);
+	assert.equal(
+		loadConfig({ ...base, QUEST_AUTOMATION: 'true' })
+			.questAutomationEnabled,
+		true,
+	);
 
 	const slower = loadConfig({
 		...base,

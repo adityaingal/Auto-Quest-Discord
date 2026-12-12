@@ -1098,6 +1098,10 @@ export class InteractionRouter {
 		opts: { account: string | null; filter: 'all'|'videos'|'games'; questId?: string; retryOnly?: boolean; title: string },
 	): Promise<void> {
 		const scope = services.scopeFor(interaction.user.id);
+		if (!services.autoService.isAutomationEnabled()) {
+			await interaction.reply({ content: 'Quest automation is disabled on this bot (QUEST_AUTOMATION=false) - it is in read-only mode. Quests can be tracked here and completed manually in Discord.', flags: MessageFlags.Ephemeral });
+			return;
+		}
 		if (!services.autoService.enabled(scope)) {
 			await interaction.reply({ content: 'No account/session configured. Add a user token with `/token add` (type user).', flags: MessageFlags.Ephemeral });
 			return;

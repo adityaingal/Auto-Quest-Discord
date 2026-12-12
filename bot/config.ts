@@ -53,6 +53,13 @@ export type Config = {
 	 * AUTO_PILOT=false turns it off. Default: on.
 	 */
 	autoPilotEnabled: boolean;
+	/**
+	 * Kill-switch for ALL quest automation (Complete All, Retry, the prefix
+	 * auto/all commands and the auto-pilot). QUEST_AUTOMATION=false makes
+	 * the bot read-only: panels/tracking keep working, but nothing is
+	 * auto-completed. Default: on.
+	 */
+	questAutomationEnabled: boolean;
 	/** Seconds between two auto-pilot sweeps. AUTO_PILOT_INTERVAL_SECONDS,
 	 *  default 10, minimum 10 (every sweep talks to Discord). */
 	autoPilotIntervalSeconds: number;
@@ -190,6 +197,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		env.AUTO_PILOT?.trim() ?? '',
 	);
 
+	// Kill-switch for every automation entry point. Unset (or anything but
+	// an explicit false/0/off/no) keeps automation enabled.
+	const questAutomationEnabled = !/^(false|0|off|no)$/i.test(
+		env.QUEST_AUTOMATION?.trim() ?? '',
+	);
+
 	const autoPilotIntervalSeconds = Math.max(
 		10,
 		positiveInt(env.AUTO_PILOT_INTERVAL_SECONDS, 10),
@@ -255,6 +268,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		publicQuestChannelId:
 			env.PUBLIC_QUEST_CHANNEL_ID?.trim() || null,
 		autoPilotEnabled,
+		questAutomationEnabled,
 		autoPilotIntervalSeconds,
 		questMonitoringEnabled: flag(env.QUEST_MONITORING_ENABLED, true),
 		questMonitorIntervalMinutes: positiveInt(

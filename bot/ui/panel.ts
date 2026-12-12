@@ -637,6 +637,7 @@ export function actionButtons(
 	quest: QuestDetail,
 	account = '-',
 	filter: QuestFilter = 'all',
+	automationEnabled = true,
 ): ActionRowBuilder<ButtonBuilder> {
 	const components: ButtonBuilder[] = [];
 	const url =
@@ -661,10 +662,16 @@ export function actionButtons(
 			.setCustomId(`${PANEL_IDS.refresh}:${quest.id}:${account}:${filter}`)
 			.setLabel('Refresh')
 			.setStyle(ButtonStyle.Secondary),
-		new ButtonBuilder()
-			.setCustomId(`quest:panel_retry:${quest.id}:${account}`)
-			.setLabel('Retry')
-			.setStyle(ButtonStyle.Secondary),
+		// Hidden in read-only mode (QUEST_AUTOMATION=false); the queue
+		// runner also refuses with an explanation if an old panel is used.
+		...(automationEnabled
+			? [
+					new ButtonBuilder()
+						.setCustomId(`quest:panel_retry:${quest.id}:${account}`)
+						.setLabel('Retry')
+						.setStyle(ButtonStyle.Secondary),
+			  ]
+			: []),
 	);
 
 	return new ActionRowBuilder<ButtonBuilder>().addComponents(components.slice(0,5));
@@ -679,7 +686,16 @@ export function actionButtons(
 export function automationRow(
 	account = '-',
 	filter: QuestFilter = 'all',
+	automationEnabled = true,
 ): ActionRowBuilder<ButtonBuilder> {
+	// Kill-switch (QUEST_AUTOMATION=false): read-only panel - only the
+	// progress check remains, no Complete All / Retry Failed buttons.
+	if (!automationEnabled) {
+		return new ActionRowBuilder<ButtonBuilder>().addComponents(
+			checkAllButton(),
+		);
+	}
+
 	return new ActionRowBuilder<ButtonBuilder>().addComponents(
 		new ButtonBuilder()
 			.setCustomId(`${PANEL_IDS.completeAll}:${account}:${filter}`)
@@ -702,6 +718,7 @@ export function buildQuestPanel(
 	page: number,
 	accountLabel: string | null,
 	filter: QuestFilter = 'all',
+	automationEnabled = true,
 ): PanelPayload {
 	const filtered = filterQuests(quests, filter);
 	const totalPages = Math.max(1, Math.ceil(filtered.length / PANEL_PAGE));
@@ -711,9 +728,9 @@ export function buildQuestPanel(
 	return {
 		embeds: [questPanelEmbed(quest, accountLabel, filter)],
 		components: [
-			actionButtons(quest, account, filter),
+			actionButtons(quest, account, filter, automationEnabled),
 			filterButtons(filter, account),
-			automationRow(account, filter),
+			automationRow(account, filter, automationEnabled),
 			questSelectMenu(filtered, quest.id, safePage, account, filter),
 			...(totalPages > 1
 				? [navButtons(safePage, totalPages, quest.id, account, filter)]
@@ -969,6 +986,9 @@ export async function renderQuestPanel(
 		page,
 		account ?? 'your accounts',
 		filter,
+		typeof services.autoService?.isAutomationEnabled === 'function'
+			? services.autoService.isAutomationEnabled()
+			: true,
 	);
 }
 

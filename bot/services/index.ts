@@ -250,6 +250,9 @@ export function createServices(
 			writeDefaultAccount: (scope, label) => {
 				repositories.setConfig(scopeKey(scope), label ?? '');
 			},
+			// Operator kill-switch: QUEST_AUTOMATION=false makes the whole
+			// bot read-only (no Complete All/Retry/auto-pilot runs).
+			automationEnabled: config.questAutomationEnabled,
 		},
 	);
 
@@ -282,7 +285,7 @@ export function createServices(
 	const autoPilot = new AutoPilot({
 		auto: autoService,
 		notifier,
-		enabled: config.autoPilotEnabled,
+		enabled: config.autoPilotEnabled && config.questAutomationEnabled,
 		scope: scopeFor(config.ownerIds[0] ?? 'operator'),
 	});
 

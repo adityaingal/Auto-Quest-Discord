@@ -118,6 +118,12 @@ export type QueueJob = {
 export type AutoSettings = {
 	readDefaultAccount(scope: AccountScope): string | null;
 	writeDefaultAccount(scope: AccountScope, label: string | null): void;
+	/**
+	 * Kill-switch from the operator config (QUEST_AUTOMATION=false). When
+	 * false, runAll() refuses to touch any session and the UI hides the
+	 * automation buttons. Unset means enabled (previous behaviour).
+	 */
+	automationEnabled?: boolean;
 };
 
 export type RunAllOptions = {
@@ -217,6 +223,15 @@ export class AutoService {
 
 	enabled(scope: AccountScope = OPERATOR_SCOPE): boolean {
 		return this.resolveSessions(scope).length > 0;
+	}
+
+	/**
+	 * Whether quest automation is switched on at all (operator kill-switch,
+	 * QUEST_AUTOMATION=false). Distinct from enabled() above, which only
+	 * says whether a usable session exists for a scope.
+	 */
+	isAutomationEnabled(): boolean {
+		return this.settings?.automationEnabled !== false;
 	}
 
 	accounts(scope: AccountScope = OPERATOR_SCOPE): string[] {
@@ -1150,6 +1165,19 @@ export class AutoService {
 		) => void,
 		options: RunAllOptions = {},
 	): Promise<AutoRunSummary> {
+		// Kill-switch (QUEST_AUTOMATION=false): never touch a session. The
+		// UI and prefix commands refuse earlier with an explanation; this
+		// guard is the safety net for every other caller (e.g. auto-pilot).
+		if (!this.isAutomationEnabled()) {
+			return {
+				completed: 0,
+				failed: 0,
+				skipped: 0,
+				results: [],
+				accounts: [],
+			};
+		}
+
 		const key = AutoService.key(scope);
 
 		if (this.running.has(key)) {
