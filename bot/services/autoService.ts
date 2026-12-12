@@ -1271,6 +1271,9 @@ export class AutoService {
 			// throughput reasonable without hammering the API.
 			const concurrency = Math.max(1, Math.min(2, jobs.length));
 			const results: AutoRunSummary['results'] = new Array(jobs.length);
+			// Indexes skipped locally because their session was removed from
+			// rotation (401) - counted as skipped, not failed, in the summary.
+			const rotationSkipped = new Set<number>();
 			let nextIndex = 0;
 
 			const worker = async (): Promise<void> => {
@@ -1292,6 +1295,7 @@ export class AutoService {
 					// of rotation - fail its remaining quests synthetically
 					// instead of sending a doomed request per quest.
 					if (this.isUnauthorizedSession(job.account, sessionUsed)) {
+						rotationSkipped.add(index);
 						results[index] = {
 							questId: job.quest.id,
 							quest: job.quest.config.messages.quest_name,
@@ -1344,11 +1348,12 @@ export class AutoService {
 				Array.from({ length: concurrency }, () => worker()),
 			);
 
-			for (const result of results) {
+			for (const [index, result] of results.entries()) {
 				summary.results.push(result);
 
 				if (result.finished) summary.completed++;
-				else if (this.isStopping(scope)) summary.skipped++;
+				else if (rotationSkipped.has(index) || this.isStopping(scope))
+					summary.skipped++;
 				else summary.failed++;
 			}
 

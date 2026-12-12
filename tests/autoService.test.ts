@@ -245,7 +245,9 @@ test('a 401 mid-run skips the remaining quests of that session', async () => {
 
 	const summary = await service.runAll(SCOPE);
 	assert.equal(summary.completed, 0);
-	assert.equal(summary.failed, 2);
+	// One real 401 failure; the rotation-skip is counted as skipped.
+	assert.equal(summary.failed, 1);
+	assert.equal(summary.skipped, 1);
 	// Only the first quest was sent to Discord; the second was skipped
 	// locally after the session was marked unauthorized.
 	assert.equal(dying.enrollCalls, 1);
