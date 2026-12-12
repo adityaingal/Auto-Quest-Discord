@@ -421,12 +421,13 @@ export type OwnerPanelPayload = {
 };
 
 /** The task-type categories the user can filter the quests by. */
-export type QuestFilter = 'all' | 'videos' | 'games';
+export type QuestFilter = 'all' | 'videos' | 'games' | 'manual';
 
 const FILTER_LABELS: Record<QuestFilter, string> = {
 	all: 'All',
 	videos: 'Videos',
 	games: 'Games',
+	manual: 'Manual required',
 };
 
 const VIDEO_TASKS = new Set([
@@ -445,11 +446,20 @@ const GAME_TASKS = new Set([
 ]);
 
 /** Filters the quests by task category. */
-export function filterQuests<T extends { taskTypes: string[] }>(
-	quests: T[],
-	filter: QuestFilter,
-): T[] {
+export function filterQuests<
+	T extends { taskTypes: string[]; supportStatus?: string | null },
+>(quests: T[], filter: QuestFilter): T[] {
 	if (filter === 'all') return quests;
+
+	// Manual quests: everything the automation must NOT touch - console,
+	// achievement and otherwise unsupported task types.
+	if (filter === 'manual') {
+		return quests.filter(
+			(quest) =>
+				quest.supportStatus === 'manual_action_required' ||
+				quest.supportStatus === 'unsupported',
+		);
+	}
 
 	const wanted = filter === 'videos' ? VIDEO_TASKS : GAME_TASKS;
 
@@ -507,6 +517,12 @@ export function filterButtons(
 			.setStyle(
 				current === 'games' ? ButtonStyle.Primary : ButtonStyle.Secondary,
 			),
+		new ButtonBuilder()
+			.setCustomId(`${PANEL_IDS.filter}:manual:${account}`)
+			.setLabel('Manual')
+			.setStyle(
+				current === 'manual' ? ButtonStyle.Primary : ButtonStyle.Secondary,
+			),
 	);
 }
 
@@ -544,7 +560,8 @@ export function decodeSegment(segment: string | undefined): string | null {
 export function decodeFilter(
 	segment: string | undefined,
 ): QuestFilter {
-	if (segment === 'videos' || segment === 'games') return segment;
+	if (segment === 'videos' || segment === 'games' || segment === 'manual')
+		return segment;
 	return 'all';
 }
 
@@ -689,10 +706,15 @@ export function automationRow(
 	automationEnabled = true,
 ): ActionRowBuilder<ButtonBuilder> {
 	// Kill-switch (QUEST_AUTOMATION=false): read-only panel - only the
-	// progress check remains, no Complete All / Retry Failed buttons.
+	// progress check and stored results remain, no Complete All / Retry
+	// Failed buttons.
 	if (!automationEnabled) {
 		return new ActionRowBuilder<ButtonBuilder>().addComponents(
 			checkAllButton(),
+			new ButtonBuilder()
+				.setCustomId(`quest:panel_results:${account}`)
+				.setLabel('View Results')
+				.setStyle(ButtonStyle.Secondary),
 		);
 	}
 
@@ -705,6 +727,10 @@ export function automationRow(
 		new ButtonBuilder()
 			.setCustomId(`quest:panel_retry_failed:${account}:${filter}`)
 			.setLabel('Retry Failed')
+			.setStyle(ButtonStyle.Secondary),
+		new ButtonBuilder()
+			.setCustomId(`quest:panel_results:${account}`)
+			.setLabel('View Results')
 			.setStyle(ButtonStyle.Secondary),
 	);
 }
@@ -971,7 +997,9 @@ export async function renderQuestPanel(
 			embeds: [
 				infoEmbed(
 					`NO ${filter === 'all' ? 'QUESTS' : filter.toUpperCase()}`,
-					`There is no ${filter === 'all' ? '' : `${filter.slice(0, -1)} `}quest right now. Try another filter.`,
+					filter === 'all'
+						? 'There are no quests right now. Try another filter.'
+						: `There is no ${describeFilter(filter).toLowerCase()} quest right now. Try another filter.`,
 				),
 			],
 			components: [filterButtons(filter, accountSegment(account))],

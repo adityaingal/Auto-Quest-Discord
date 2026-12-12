@@ -13,7 +13,7 @@ import { AccountScope } from '../services/scope';
 import { Logger } from '../utils/logger';
 import { toUserMessage } from '../utils/errors';
 import { buildQuestPages, buildQuestSelect, buildPagingRow, buildAnnouncementRow } from '../ui/components';
-import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
+import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, questResultsEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
 import { isAdmin } from './admin';
 import { NotFoundError } from '../utils/errors';
 import {
@@ -36,6 +36,7 @@ import {
 	ownerCommandModal,
 	OWNER_COMMANDS,
 	OWNER_COMMAND_IDS,
+	type QuestFilter,
 } from '../ui/panel';
 import type { QueueEntry } from '../ui/embeds';
 import type { QueueJob, AutoProgress, AutoRunSummary } from '../services/autoService';
@@ -71,6 +72,7 @@ export class InteractionRouter {
 		this.register('quest:access', this.handleQuestAccess);
 		this.register('quest:panel_complete_all', this.handleCompleteAll);
 		this.register('quest:panel_retry_failed', this.handleRetryFailed);
+		this.register('quest:panel_results', this.handlePanelResults);
 		this.register('quest:panel_retry', this.handlePanelRetryOne);
 		this.register('quest:panel_filter', this.handlePanelFilter);
 		this.register('quest:check_all', this.handleCheckAll);
@@ -618,7 +620,9 @@ export class InteractionRouter {
 		// quest:panel_filter:<filter>:<account>
 		const rawFilter = parts[2];
 		const filter =
-			rawFilter === 'videos' || rawFilter === 'games' ? rawFilter : 'all';
+			rawFilter === 'videos' || rawFilter === 'games' || rawFilter === 'manual'
+				? rawFilter
+				: 'all';
 		const account = decodeSegment(parts[3]);
 
 		const scope = services.scopeFor(interaction.user.id);
@@ -676,7 +680,10 @@ export class InteractionRouter {
 		// (messages sent before the filter segment existed have
 		// the quest id in parts[4] instead)
 		const hasFilter =
-			parts[4] === 'all' || parts[4] === 'videos' || parts[4] === 'games';
+			parts[4] === 'all' ||
+			parts[4] === 'videos' ||
+			parts[4] === 'games' ||
+			parts[4] === 'manual';
 		const filter = hasFilter ? decodeFilter(parts[4]) : 'all';
 		const questId = hasFilter ? parts[5] ?? null : parts[4] ?? null;
 
@@ -1092,10 +1099,47 @@ export class InteractionRouter {
 		await this.runQuestQueue(interaction as any, services, { account, filter, retryOnly: true, title: 'RETRY FAILED QUESTS' });
 	}
 
+	/** View Results: stored attempt outcomes for the caller's own account. */
+	private async handlePanelResults(
+		interaction: Interaction,
+		services: Services,
+	): Promise<void> {
+		if (!interaction.isMessageComponent()) return;
+
+		await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+		const scope = services.scopeFor(interaction.user.id);
+		const rows = services.progressService.list(scope.userId);
+
+		const names = new Map<string, string>();
+		try {
+			const listed = await services.questService.list(scope);
+			for (const quest of listed.quests) names.set(quest.id, quest.name);
+		} catch {
+			// Names are a convenience - ids are shown when the list fails.
+		}
+
+		await interaction.editReply({
+			embeds: [
+				questResultsEmbed(
+					rows.map((row) => ({
+						questId: row.quest_id,
+						questName: names.get(row.quest_id) ?? row.quest_id,
+						supportStatus: row.support_status ?? null,
+						lastResult: row.last_result ?? null,
+						lastError: row.last_error ?? null,
+						retryCount: row.retry_count ?? 0,
+						lastAttemptAt: row.last_attempt_at ?? row.updated_at ?? null,
+					})),
+				),
+			],
+		});
+	}
+
 	private async runQuestQueue(
 		interaction: any,
 		services: Services,
-		opts: { account: string | null; filter: 'all'|'videos'|'games'; questId?: string; retryOnly?: boolean; title: string },
+		opts: { account: string | null; filter: QuestFilter; questId?: string; retryOnly?: boolean; title: string },
 	): Promise<void> {
 		const scope = services.scopeFor(interaction.user.id);
 		if (!services.autoService.isAutomationEnabled()) {
@@ -1120,6 +1164,15 @@ export class InteractionRouter {
 			}
 		}
 		const planInfo = await services.autoService.planQueueDetailed(scope, { account: opts.account, quest: opts.questId, onlyQuestIds });
+		// The Manual filter is a viewing filter: those quests need genuine
+		// client activity, so list them instead of running anything.
+		if (opts.filter === 'manual') {
+			const manualLines = planInfo.unsupported.length
+				? planInfo.unsupported.slice(0, 15).map((item) => '- `' + item.account + '` - ' + item.quest + (item.taskType ? ' (' + item.taskType + ')' : ''))
+				: ['No manual-action or unsupported quests are available right now.'];
+			await interaction.reply({ embeds: [infoEmbed('MANUAL QUESTS', manualLines.join('\n').slice(0, 3900) + '\n\nComplete these manually in the Discord client, then claim any reward there.')], flags: MessageFlags.Ephemeral });
+			return;
+		}
 		let plan = planInfo.jobs;
 		if (opts.filter && opts.filter !== 'all') plan = plan.filter((job) => filterPayloadQuests([job.quest], opts.filter).length > 0);
 		const accounts = [...new Set(plan.map((job) => job.account))];

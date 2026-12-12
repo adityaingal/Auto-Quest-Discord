@@ -385,7 +385,7 @@ export function questDetailEmbed(quest: QuestDetail): EmbedBuilder {
 export function questPanelEmbed(
 	quest: QuestView,
 	accountLabel?: string | null,
-	filter?: 'all' | 'videos' | 'games',
+	filter?: 'all' | 'videos' | 'games' | 'manual',
 ): EmbedBuilder {
 	const reward = quest.rewards[0] ?? null;
 	const rewardText = reward
@@ -1295,6 +1295,85 @@ export function checkProgressEmbed(summary: {
 				(manualOrUnsupported > 0
 					? '\nManual/unsupported quests are listed in the panel - complete and claim those in Discord.'
 					: ''),
+		});
+	}
+
+	return embed;
+}
+
+/** One stored attempt outcome, as shown by View Results. */
+export type QuestResultEntry = {
+	questId: string;
+	questName: string;
+	supportStatus: string | null;
+	lastResult: string | null;
+	lastError: string | null;
+	retryCount: number;
+	lastAttemptAt: string | null;
+};
+
+/**
+ * Stored results of previous runs ("View Results"): counts come from the
+ * persisted attempt outcomes only. A quest is listed as completed only
+ * when its stored result is the verified one; claiming stays manual.
+ */
+export function questResultsEmbed(
+	entries: QuestResultEntry[],
+): EmbedBuilder {
+	const embed = new EmbedBuilder()
+		.setColor(COLORS.primary)
+		.setTitle('QUEST RESULTS')
+		.setTimestamp();
+
+	if (entries.length === 0) {
+		embed.setDescription(
+			'No quest attempts recorded yet for your account. Run Complete All, Retry Failed, or open a quest to track it here.',
+		);
+		return embed;
+	}
+
+	const byResult = (result: string) =>
+		entries.filter((entry) => entry.lastResult === result).length;
+	const completed = byResult('completed_verified');
+	const failed = byResult('failed');
+	const manual =
+		byResult('manual_action_required') + byResult('unsupported');
+	const other = entries.length - completed - failed - manual;
+
+	embed.setDescription(
+		'Stored results from previous runs for your account. Nothing is marked completed without Discord-verified state, and claiming rewards remains manual in Discord.',
+	);
+	embed.addFields({
+		name: 'Summary',
+		value:
+			`Completed: ${completed} | Failed: ${failed} | ` +
+			`Manual required: ${manual} | Tracked: ${other}`,
+	});
+
+	const lines = entries.slice(0, 10).map((entry) => {
+		const parts = [
+			`**${entry.questName}**`,
+			entry.lastResult ?? entry.supportStatus ?? 'tracked',
+			`retries: ${entry.retryCount}`,
+		];
+		if (entry.lastAttemptAt) {
+			parts.push(relativeTime(entry.lastAttemptAt));
+		}
+		if (entry.lastError) {
+			parts.push(`error: ${entry.lastError.slice(0, 160)}`);
+		}
+		return parts.join(' · ');
+	});
+
+	embed.addFields({
+		name: 'Recent attempts',
+		value: lines.join('\n').slice(0, 1024),
+	});
+
+	if (entries.length > 10) {
+		embed.addFields({
+			name: 'More',
+			value: `${entries.length - 10} further recorded quest(s).`,
 		});
 	}
 

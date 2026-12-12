@@ -7,10 +7,16 @@ import {
 	renderProgressBar,
 	relativeTime,
 } from '../bot/ui/theme';
-import { errorEmbed, questDetailEmbed, questListEmbed } from '../bot/ui/embeds';
+import {
+	errorEmbed,
+	questDetailEmbed,
+	questListEmbed,
+	questResultsEmbed,
+} from '../bot/ui/embeds';
 import {
 	buildOwnerPanel,
 	buildOwnerProfilePanel,
+	filterQuests,
 	OWNER_COMMANDS,
 	OWNER_COMMAND_IDS,
 	OWNER_PANEL_IDS,
@@ -122,6 +128,68 @@ test('the quest detail embed contains status, tasks and rewards', () => {
 	assert.ok(text.includes('PLAY_ON_DESKTOP'));
 	assert.ok(text.includes('700 Orbs'));
 	assert.ok(text.includes('50%'));
+});
+
+test('the manual filter keeps only manual/unsupported quests', () => {
+	const quests: Array<{
+		id: string;
+		taskTypes: string[];
+		supportStatus?: string;
+	}> = [
+		{ id: 'a', taskTypes: ['WATCH_VIDEO'], supportStatus: 'supported' },
+		{
+			id: 'b',
+			taskTypes: ['PLAY_ON_XBOX'],
+			supportStatus: 'manual_action_required',
+		},
+		{ id: 'c', taskTypes: ['SOMETHING_NEW'], supportStatus: 'unsupported' },
+		{ id: 'd', taskTypes: ['PLAY_ON_DESKTOP'] },
+	];
+
+	assert.deepEqual(
+		filterQuests(quests, 'manual').map((quest) => quest.id),
+		['b', 'c'],
+	);
+	assert.equal(filterQuests(quests, 'all').length, 4);
+});
+
+test('the results embed summarises stored attempts without claiming rewards', () => {
+	const embed = questResultsEmbed([
+		{
+			questId: '1',
+			questName: 'Done Quest',
+			supportStatus: 'supported',
+			lastResult: 'completed_verified',
+			lastError: null,
+			retryCount: 0,
+			lastAttemptAt: '2026-12-12T10:00:00.000Z',
+		},
+		{
+			questId: '2',
+			questName: 'Broken Quest',
+			supportStatus: 'supported',
+			lastResult: 'failed',
+			lastError: '401: Unauthorized',
+			retryCount: 2,
+			lastAttemptAt: '2026-12-12T11:00:00.000Z',
+		},
+		{
+			questId: '3',
+			questName: 'Console Quest',
+			supportStatus: 'manual_action_required',
+			lastResult: 'manual_action_required',
+			lastError: null,
+			retryCount: 0,
+			lastAttemptAt: null,
+		},
+	]);
+	const text = JSON.stringify(embed.toJSON());
+
+	assert.ok(text.includes('Completed: 1'));
+	assert.ok(text.includes('Failed: 1'));
+	assert.ok(text.includes('Manual required: 1'));
+	assert.ok(text.includes('Done Quest'));
+	assert.ok(text.includes('claiming rewards remains manual'));
 });
 
 test('an empty quest list renders a hint instead of crashing', () => {
