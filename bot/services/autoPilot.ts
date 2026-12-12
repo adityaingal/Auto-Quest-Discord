@@ -189,6 +189,7 @@ export class AutoPilot {
 			summary.completed,
 			summary.failed,
 			summary.skipped,
+			summary.pending ?? 0,
 			...realFailures.map(
 				(entry) => `${entry.account}:${entry.quest}:${entry.message}`,
 			),
@@ -208,14 +209,30 @@ export class AutoPilot {
 		const shown = realFailures.slice(0, 8);
 		const hidden = realFailures.length - shown.length;
 
+		// One deduplicated authentication line per rejected session - the
+		// per-quest lines above already explain the individual skips.
+		const authLines: string[] = [];
+		const seenAuthSessions = new Set<string>();
+		for (const entry of realFailures) {
+			const statusMatch = /\b(401|403)\b/.exec(
+				entry.error ?? entry.message,
+			);
+			if (!statusMatch || seenAuthSessions.has(entry.account)) continue;
+			seenAuthSessions.add(entry.account);
+			authLines.push(
+				`Authentication: session "${entry.account}" was rejected by Discord (HTTP ${statusMatch[1]}) and has been disabled - it will not be retried. Check authentication through the supported account login flow before using it again. Other sessions are unaffected.`,
+			);
+		}
+
 		const lines = [
 			`??? **Auto-pilot sweep** (${trigger})`,
-			`Completed: **${summary.completed}** ? Failed: **${summary.failed}** ? Skipped: **${summary.skipped}**`,
+			`Completed: **${summary.completed}** ? Failed: **${summary.failed}** ? Skipped: **${summary.skipped}** ? Pending: **${summary.pending ?? 0}**`,
 			...shown.map(
 				(entry) =>
 					`- \`${entry.account}\` - ${entry.quest}: ${entry.message}`,
 			),
 			...(hidden > 0 ? [`?and ${hidden} more failure(s)`] : []),
+			...authLines,
 			...(stopped > 0 && shown.length === 0
 				? [`${stopped} quest(s) were stopped before completion.`]
 				: []),

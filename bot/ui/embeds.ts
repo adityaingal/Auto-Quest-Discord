@@ -186,6 +186,13 @@ function attemptFieldValue(quest: QuestView): string | null {
 
 	const lines: string[] = [];
 
+	const authMatch = /\b(401|403)\b/.exec(attempt.lastError ?? '');
+	if (authMatch) {
+		lines.push(
+			`Discord rejected this session with HTTP ${authMatch[1]}. The session has been disabled. Check authentication through the supported account login flow before using it again.`,
+		);
+	}
+
 	if (attempt.lastAttemptAt) {
 		lines.push(
 			`Last attempt: ${new Date(attempt.lastAttemptAt).toUTCString()}`,

@@ -289,3 +289,70 @@ test('/token add checks membership first and stores nothing for non-members', as
 	assert.equal(deferFlags, MessageFlags.Ephemeral);
 	assert.equal(replies.length, 1);
 });
+
+test('token status view is redacted and recommends removal after a 401 rejection', () => {
+	const { db, repositories, service, vault } = createService();
+	const raw = 'MTIzNDU2Nzg5MDEyMzQ1Njc4.GxKrq.secretsecret';
+
+	repositories.addBotToken({
+		label: 'md',
+		token: vault.encrypt(raw),
+		type: 'user',
+		application_id: null,
+		bot_user_id: null,
+		bot_username: null,
+		account_id: '123456789012345678',
+		account_username: 'someone',
+	});
+
+	const record = service.getById(1);
+	assert.ok(record);
+	assert.equal(record.label, 'md');
+	// Redaction: no record/diagnostic output may contain the credential.
+	assert.ok(!JSON.stringify(record).includes('secretsecret'));
+	assert.ok(!JSON.stringify(record).includes('GxKrq'));
+
+	const view = service.statusView(1, {
+		label: 'md',
+		state: 'rejected',
+		httpStatus: 401,
+		category: 'unauthorized',
+		lastError: '401: Unauthorized',
+		lastFailureAt: '2026-12-12T11:39:28.000Z',
+		lastSuccessAt: null,
+		disabled: true,
+		failures: 1,
+		successes: 0,
+	});
+
+	assert.equal(view.storedStatus, 'active');
+	assert.equal(view.disabled, true);
+	assert.ok(view.recommendation.includes('401'));
+	assert.ok(view.recommendation.includes('!token remove 1'));
+	assert.ok(!JSON.stringify(view).includes('secretsecret'));
+	assert.ok(!('token' in view));
+
+	assert.throws(() => service.statusView(999), /No token with the id 999/);
+	assert.equal(service.getById(999), undefined);
+
+	db.close();
+});
+
+test('token status view without live health asks for a check', () => {
+	const { db, repositories, service, vault } = createService();
+
+	repositories.addBotToken({
+		label: 'alt',
+		token: vault.encrypt('token-one'),
+		type: 'bot',
+		application_id: '1',
+		bot_user_id: '2',
+		bot_username: 'alt-bot',
+	});
+
+	const view = service.statusView(1, null);
+	assert.equal(view.health, null);
+	assert.ok(view.recommendation.includes('!token check 1'));
+
+	db.close();
+});

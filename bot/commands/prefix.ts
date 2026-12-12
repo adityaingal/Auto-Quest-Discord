@@ -57,6 +57,7 @@ const PREFIX_HELP = [
 	'`!token remove <id>` - delete a token',
 	'`!token import [label]` - register the USER_TOKEN environment variable',
 	'`!token check <id>` - validate a token against Discord',
+	'`!token status <id>` - stored + live session diagnostics for a token',
 	'',
 	'Admin (owner + admins):',
 	'`!admin setup` - show the setup status',
@@ -82,6 +83,7 @@ const PREFIX_HELP = [
 	'',
 	'Developer (owner + admins):',
 	'`!dev guildlist` - list servers the bot is in (with IDs)',
+	'`!dev authcheck` - session authentication health for every stored token',
 	'`!guildlist` - alias for `!dev guildlist`',
 	'',
 	'Automation (owner + admins):',
@@ -565,9 +567,56 @@ async function handleToken(
 			return;
 		}
 
+		case 'status': {
+			const id = Number(args[1]);
+			if (!Number.isFinite(id)) {
+				await message.reply('Usage: `!token status <id>`');
+				return;
+			}
+
+			const record = services.tokenService.getById(id);
+			if (!record) {
+				await reply(
+					message,
+					errorEmbed(`There is no token with the id ${id}.`),
+				);
+				return;
+			}
+
+			const health =
+				services.autoService.getSessionHealthByLabel?.(record.label) ??
+				null;
+			const view = services.tokenService.statusView(id, health);
+
+			const lines = [
+				`**#${view.id} ${view.label}** (${view.type}) - ${view.accountUsername ?? view.botUsername ?? 'unknown'}`,
+				`Stored status: ${view.storedStatus} · last checked: ${view.lastCheckedAt ?? 'never'}`,
+				`Fingerprint: \`${view.fingerprint}\``,
+				health
+					? [
+							`Live health: ${health.state} · HTTP ${health.httpStatus ?? '-'} (${health.category ?? 'none'}) · disabled: ${health.disabled ? 'yes' : 'no'}`,
+							`Last success: ${health.lastSuccessAt ?? 'never this run'} · last failure: ${health.lastFailureAt ?? 'never this run'} (${health.failures} failure(s), ${health.successes} success(es))`,
+							...(health.lastError
+								? [`Last error: ${health.lastError.slice(0, 300)}`]
+								: []),
+					  ].join('\n')
+					: 'Live health: not validated this run.',
+				`Recommended action: ${view.recommendation}`,
+			];
+
+			await reply(
+				message,
+				new EmbedBuilder()
+					.setColor(view.disabled ? COLORS.danger : COLORS.primary)
+					.setTitle('TOKEN STATUS')
+					.setDescription(lines.join('\n').slice(0, 4000)),
+			);
+			return;
+		}
+
 		default:
 			await message.reply(
-				'Usage: `!token list|add|remove|import|check` - use `!help` for the details.',
+				'Usage: `!token list|add|remove|import|check|status` - use `!help` for the details.',
 			);
 	}
 }
@@ -1108,9 +1157,43 @@ async function handleDeveloper(
 		case 'servers':
 			await handleGuildList(message, services);
 			return;
+		case 'authcheck': {
+			const tokens = services.tokenService.list();
+			if (tokens.length === 0) {
+				await reply(
+					message,
+					infoEmbed('AUTHCHECK', 'No tokens stored.'),
+				);
+				return;
+			}
+
+			const blocks = tokens.map((token) => {
+				const health =
+					services.autoService.getSessionHealthByLabel?.(
+						token.label,
+					) ?? null;
+				const view = services.tokenService.statusView(token.id, health);
+				return [
+					`**#${view.id} ${view.label}** (${view.type}) - stored: ${view.storedStatus} · last checked: ${view.lastCheckedAt ?? 'never'} · fingerprint \`${view.fingerprint}\``,
+					health
+						? `Live: ${health.state} · HTTP ${health.httpStatus ?? '-'} (${health.category ?? 'none'}) · disabled: ${health.disabled ? 'yes' : 'no'} · last success: ${health.lastSuccessAt ?? 'never'} · last failure: ${health.lastFailureAt ?? 'never'}${health.lastError ? `\nLast error: ${health.lastError.slice(0, 200)}` : ''}`
+						: 'Live: not validated this run.',
+					`Action: ${view.recommendation}`,
+				].join('\n');
+			});
+
+			await reply(
+				message,
+				infoEmbed(
+					`AUTHCHECK (${tokens.length} session(s))`,
+					blocks.join('\n\n').slice(0, 4000),
+				),
+			);
+			return;
+		}
 		default:
 			await message.reply(
-				'Usage: `!dev guildlist` (alias: `!guildlist`).',
+				'Usage: `!dev guildlist` (alias: `!guildlist`) or `!dev authcheck`.',
 			);
 	}
 }

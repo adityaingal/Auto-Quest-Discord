@@ -34,6 +34,39 @@ export type TokenCheck = {
 };
 
 /**
+ * Live session health as tracked by AutoService in memory (structurally
+ * compatible with its SessionHealth snapshot). Contains no credentials.
+ */
+export type SessionHealthHint = {
+	label: string;
+	state: string;
+	httpStatus: number | null;
+	category: string | null;
+	lastError: string | null;
+	lastFailureAt: string | null;
+	lastSuccessAt: string | null;
+	disabled: boolean;
+	failures: number;
+	successes: number;
+};
+
+/** Redacted diagnostic view of one stored token (`!token status`). */
+export type TokenStatusView = {
+	id: number;
+	label: string;
+	type: TokenType;
+	accountUsername: string | null;
+	botUsername: string | null;
+	/** Stored status column (active / invalid / unreadable / ...). */
+	storedStatus: string;
+	lastCheckedAt: string | null;
+	fingerprint: string;
+	health: SessionHealthHint | null;
+	disabled: boolean;
+	recommendation: string;
+};
+
+/**
  * Manages bot tokens and (optionally) user tokens.
  *
  * Bot tokens are the official way to authenticate a Discord bot. User tokens
@@ -314,6 +347,81 @@ export class TokenService {
 		if (removed > 0) Logger.info(`Token #${id} removed`);
 
 		return removed > 0;
+	}
+
+	getById(
+		id: number,
+		ownerUserId?: string | null,
+	): TokenRecord | undefined {
+		const row =
+			ownerUserId === undefined
+				? this.repositories.getBotToken(id)
+				: this.repositories.getBotTokenByOwner(id, ownerUserId);
+		return row ? this.toRecord(row) : undefined;
+	}
+
+	/**
+	 * Diagnostic view for `!token status <id>` / `!dev authcheck`: stored
+	 * status plus this run's live session health (when the caller supplies
+	 * it) and one recommended administrative action. Never includes the
+	 * credential itself - only the masked fingerprint already shown by
+	 * `!token list`.
+	 */
+	statusView(
+		id: number,
+		health?: SessionHealthHint | null,
+		ownerUserId?: string | null,
+	): TokenStatusView {
+		const record = this.getById(id, ownerUserId);
+		if (!record) {
+			throw new NotFoundError(`No token with the id ${id}.`);
+		}
+
+		const disabled = health?.disabled === true;
+		let recommendation: string;
+
+		if (disabled && health?.category === 'unauthorized') {
+			recommendation =
+				`Discord rejected this session with HTTP ${health.httpStatus ?? 401}. ` +
+				`Remove it with !token remove ${id}. Re-add credentials only through the supported flow (/token add after signing in via the official Discord client/app and completing any prompts) - do not reuse a copied token Discord has revoked.`;
+		} else if (disabled && health?.category === 'forbidden') {
+			recommendation =
+				`Discord answered HTTP ${health.httpStatus ?? 403} Forbidden for this session and it has been disabled. ` +
+				`Remove it with !token remove ${id} if it stays rejected; check the account through the supported login flow before using it again.`;
+		} else if (record.status === 'invalid') {
+			recommendation =
+				'Stored as invalid (last !token check failed). Remove it with ' +
+				`!token remove ${id}, or revalidate with !token check ${id} after fixing the credential through the supported login flow.`;
+		} else if (record.status === 'unreadable') {
+			recommendation =
+				'The stored token cannot be decrypted (ENCRYPTION_KEY probably changed). Remove it with ' +
+				`!token remove ${id} and re-add the credential.`;
+		} else if (disabled) {
+			recommendation =
+				`Session is disabled (${health?.category ?? 'rejected'}). Remove it with !token remove ${id} if this persists.`;
+		} else if (health?.category === 'rate_limited') {
+			recommendation =
+				'Discord rate limited this session. No action needed - the bot backs off and retries within bounds.';
+		} else if (!health) {
+			recommendation =
+				`No live validation this run. Run !token check ${id} to validate now (the result is stored).`;
+		} else {
+			recommendation = 'No action needed.';
+		}
+
+		return {
+			id: record.id,
+			label: record.label,
+			type: record.type,
+			accountUsername: record.accountUsername,
+			botUsername: record.botUsername,
+			storedStatus: record.status,
+			lastCheckedAt: record.lastCheckedAt,
+			fingerprint: record.fingerprint,
+			health: health ?? null,
+			disabled,
+			recommendation,
+		};
 	}
 
 	async revalidate(

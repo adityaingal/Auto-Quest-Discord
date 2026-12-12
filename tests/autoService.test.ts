@@ -188,18 +188,76 @@ test('the automation kill-switch blocks runAll without touching sessions', async
 	assert.equal(fake.calls.length, 0);
 });
 
-/** A session whose token Discord rejects with 401 on every read. */
+/** A session whose token Discord rejects (401/403) on every read. */
 class DeadSession extends FakeSession {
 	listCalls = 0;
+
+	constructor(
+		label: string,
+		private readonly statusCode = 401,
+	) {
+		super(label);
+	}
 
 	async listQuests() {
 		this.listCalls++;
 		return {
 			ok: false,
-			status: 401,
+			status: this.statusCode,
 			data: null,
-			error: '401: Unauthorized',
+			error:
+				this.statusCode === 403
+					? '403: Forbidden'
+					: '401: Unauthorized',
 		} as never;
+	}
+}
+
+/** Enroll answers 429 once (with a tiny Retry-After), then succeeds. */
+class RateLimitedOnceSession extends FakeSession {
+	enrollCalls = 0;
+
+	async enroll(questId: string) {
+		this.enrollCalls++;
+		if (this.enrollCalls === 1) {
+			return {
+				ok: false,
+				status: 429,
+				data: null,
+				error: 'You are being rate limited. Retry after 1s.',
+				retryAfterMs: 10,
+			} as never;
+		}
+		return super.enroll(questId);
+	}
+}
+
+/** Enroll throws a network timeout once, then succeeds. */
+class ThrowOnceEnrollSession extends FakeSession {
+	enrollCalls = 0;
+
+	async enroll(questId: string) {
+		this.enrollCalls++;
+		if (this.enrollCalls === 1) {
+			throw new Error('request timeout');
+		}
+		return super.enroll(questId);
+	}
+}
+
+/** Enroll always throws a network error for quest-1, works for quest-2. */
+class SelectiveThrowSession extends FakeSession {
+	readonly attemptsByQuest = new Map<string, number>();
+
+	async enroll(questId: string) {
+		this.attemptsByQuest.set(
+			questId,
+			(this.attemptsByQuest.get(questId) ?? 0) + 1,
+		);
+		if (questId === 'quest-1') {
+			throw new Error('socket network error');
+		}
+		return super.enroll(questId);
 	}
 }
 
@@ -232,6 +290,78 @@ test('a session rejected with 401 is not retried by later plans', async () => {
 	const second = await service.planQueueDetailed(SCOPE);
 	assert.equal(second.jobs.length, 0);
 	assert.equal(dead.listCalls, 1);
+
+	const health = service.getSessionHealthByLabel('main');
+	assert.equal(health?.disabled, true);
+	assert.equal(health?.state, 'rejected');
+	assert.equal(health?.httpStatus, 401);
+	assert.equal(health?.category, 'unauthorized');
+	assert.equal(health?.failures, 1);
+	assert.ok(health?.lastFailureAt);
+});
+
+test('a session rejected with 403 is disabled and not retried', async () => {
+	const dead = new DeadSession('main', 403);
+	const service = new AutoService(() => [
+		{ label: 'main', session: dead.asSession() },
+	]);
+
+	await service.planQueueDetailed(SCOPE);
+	await service.planQueueDetailed(SCOPE);
+	assert.equal(dead.listCalls, 1);
+
+	const health = service.getSessionHealthByLabel('main');
+	assert.equal(health?.disabled, true);
+	assert.equal(health?.state, 'rejected');
+	assert.equal(health?.httpStatus, 403);
+	assert.equal(health?.category, 'forbidden');
+});
+
+test('a 429 enroll is retried after Retry-After and then succeeds', async () => {
+	const session = new RateLimitedOnceSession('main', [
+		quest({ WATCH_VIDEO: { target: 1 } }),
+	]);
+	const service = new AutoService(() => [
+		{ label: 'main', session: session.asSession() },
+	]);
+
+	const result = await service.run(
+		SCOPE,
+		quest({ WATCH_VIDEO: { target: 1 } }),
+	);
+	assert.equal(result.finished, true);
+	assert.equal(session.enrollCalls, 2);
+});
+
+test('a thrown network timeout on enroll is retried and then succeeds', async () => {
+	const session = new ThrowOnceEnrollSession('main');
+	const service = new AutoService(() => [
+		{ label: 'main', session: session.asSession() },
+	]);
+
+	const result = await service.run(
+		SCOPE,
+		quest({ WATCH_VIDEO: { target: 1 } }),
+	);
+	assert.equal(result.finished, true);
+	assert.equal(session.enrollCalls, 2);
+});
+
+test('one quest failing with network errors does not block the queue', async () => {
+	const session = new SelectiveThrowSession('main', [
+		quest({ WATCH_VIDEO: { target: 1 } }, 3600_000, 'quest-1', 'Broken'),
+		quest({ WATCH_VIDEO: { target: 1 } }, 3600_000, 'quest-2', 'Works'),
+	]);
+	const service = new AutoService(() => [
+		{ label: 'main', session: session.asSession() },
+	]);
+
+	const summary = await service.runAll(SCOPE);
+	assert.equal(summary.completed, 1);
+	assert.equal(summary.failed, 1);
+	// Bounded retries for the broken quest, success for the independent one.
+	assert.equal(session.attemptsByQuest.get('quest-1'), 3);
+	assert.equal(session.attemptsByQuest.get('quest-2'), 1);
 });
 
 test('a 401 mid-run skips the remaining quests of that session', async () => {

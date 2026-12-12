@@ -253,6 +253,18 @@ export function createServices(
 			// Operator kill-switch: QUEST_AUTOMATION=false makes the whole
 			// bot read-only (no Complete All/Retry/auto-pilot runs).
 			automationEnabled: config.questAutomationEnabled,
+			// Discord rejected this session (401/403): persist the stored
+			// status as invalid so a restart does not resurrect it. Sessions
+			// are excluded by toUsable() until a fresh !token check passes.
+			onSessionRejected: (label, status) => {
+				if (status !== 401 && status !== 403) return;
+				const row = repositories
+					.listBotTokens()
+					.find(
+						(entry) => entry.label === label && entry.type === 'user',
+					);
+				if (row) repositories.touchBotToken(row.id, 'invalid');
+			},
 		},
 	);
 

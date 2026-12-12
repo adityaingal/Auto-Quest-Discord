@@ -1183,7 +1183,7 @@ export class InteractionRouter {
 		try { await interaction.editReply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, done, entries.length)] }); } catch {}
 		const failedLines = ((summary && summary.results) || []).filter((r)=>!r.finished).slice(0,8).map((r)=>'- ' + r.quest + ': ' + r.message);
 		try {
-			await interaction.followUp({ content: ['**' + opts.title + '**', 'Completed (verified): ' + ((summary&&summary.completed)||0), 'Failed: ' + ((summary&&summary.failed)||0), 'Skipped: ' + ((summary&&summary.skipped)||0), ...(failedLines.length ? ['', '**Details:**', ...failedLines] : []), '', 'Reward claiming is manual in Discord (captcha/client flow).'].join('\n').slice(0,1900), flags: MessageFlags.Ephemeral });
+			await interaction.followUp({ content: ['**' + opts.title + '**', 'Completed (verified): ' + ((summary&&summary.completed)||0), 'Failed: ' + ((summary&&summary.failed)||0), 'Skipped: ' + ((summary&&summary.skipped)||0), 'Pending: ' + ((summary&&summary.pending)||0), ...(failedLines.length ? ['', '**Details:**', ...failedLines] : []), '', 'Reward claiming is manual in Discord (captcha/client flow).'].join('\n').slice(0,1900), flags: MessageFlags.Ephemeral });
 		} catch {}
 	}
 

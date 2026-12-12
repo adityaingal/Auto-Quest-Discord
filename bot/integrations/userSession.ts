@@ -64,7 +64,118 @@ export type UserSessionResult<T> = {
 	status: number;
 	data: T | null;
 	error: string | null;
+	/** Discord's requested wait after a 429, when known. */
+	retryAfterMs?: number;
 };
+
+/**
+ * Central classification of Discord HTTP failures, shared by the session
+ * client, the automation service and the auto-pilot reporter. Status 0
+ * means the request never got an HTTP response (network failure/timeout).
+ */
+export type HttpErrorCategory =
+	| 'unauthorized'
+	| 'forbidden'
+	| 'rate_limited'
+	| 'server_error'
+	| 'network'
+	| 'timeout'
+	| 'client_error'
+	| 'unknown';
+
+export type ClassifiedHttpError = {
+	category: HttpErrorCategory;
+	httpStatus: number;
+	/** Worth another bounded attempt (429 / 5xx / network / timeout). */
+	retryable: boolean;
+	/** Discord rejected the credential itself - never retry this session. */
+	authRejected: boolean;
+	retryAfterMs: number | null;
+};
+
+export function parseRetryAfterMsFromText(
+	error: string | null | undefined,
+): number | null {
+	if (!error) return null;
+	const match =
+		/retry[-_ ]?after\D{0,24}?(\d+(?:\.\d+)?)/i.exec(error) ??
+		/retry_after["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i.exec(error);
+	if (!match) return null;
+	const seconds = Number(match[1]);
+	return Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : null;
+}
+
+export function classifyHttpError(
+	status: number,
+	error?: string | null,
+	retryAfterMs?: number | null,
+): ClassifiedHttpError {
+	const retryAfter =
+		retryAfterMs ?? parseRetryAfterMsFromText(error);
+
+	if (status === 401) {
+		return {
+			category: 'unauthorized',
+			httpStatus: status,
+			retryable: false,
+			authRejected: true,
+			retryAfterMs: retryAfter,
+		};
+	}
+	if (status === 403) {
+		return {
+			category: 'forbidden',
+			httpStatus: status,
+			retryable: false,
+			authRejected: true,
+			retryAfterMs: retryAfter,
+		};
+	}
+	if (status === 429) {
+		return {
+			category: 'rate_limited',
+			httpStatus: status,
+			retryable: true,
+			authRejected: false,
+			retryAfterMs: retryAfter,
+		};
+	}
+	if (status >= 500 && status <= 599) {
+		return {
+			category: 'server_error',
+			httpStatus: status,
+			retryable: true,
+			authRejected: false,
+			retryAfterMs: retryAfter,
+		};
+	}
+	if (status === 0) {
+		const timedOut = /timeout|timed\s*out|aborted|abort/i.test(error ?? '');
+		return {
+			category: timedOut ? 'timeout' : 'network',
+			httpStatus: status,
+			retryable: true,
+			authRejected: false,
+			retryAfterMs: retryAfter,
+		};
+	}
+	if (status >= 400 && status <= 499) {
+		return {
+			category: 'client_error',
+			httpStatus: status,
+			retryable: false,
+			authRejected: false,
+			retryAfterMs: retryAfter,
+		};
+	}
+	return {
+		category: 'unknown',
+		httpStatus: status,
+		retryable: false,
+		authRejected: false,
+		retryAfterMs: retryAfter,
+	};
+}
 
 const MAX_RATE_LIMIT_RETRIES = 3;
 const MAX_TRANSIENT_RETRIES = 2;
@@ -153,6 +264,7 @@ export class UserSession {
 						error:
 							extractMessage(raw) ??
 							`You are being rate limited. Retry after ${Math.ceil(retryAfterMs / 1000)}s.`,
+						retryAfterMs,
 					};
 				}
 

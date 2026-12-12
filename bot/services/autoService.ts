@@ -1,4 +1,9 @@
-import { QuestPayload, UserSession } from '../integrations/userSession';
+import {
+	QuestPayload,
+	UserSession,
+	classifyHttpError,
+	type HttpErrorCategory,
+} from '../integrations/userSession';
 import { QuestTaskType } from '../models/enums';
 import { Logger } from '../utils/logger';
 import { ValidationError } from '../utils/errors';
@@ -68,21 +73,56 @@ const VIDEO_TICK_MS = 1000;
 
 const MAX_ATTEMPTS = 3;
 
-function isRetryableMessage(message: string | null | undefined): boolean {
-	if (!message) return false;
-	return /rate limit|429|temporar|unavailable|timeout|network|econn|etimedout|fetch failed|5dd/i.test(message);
+/** Extracts a plausible HTTP status from a free-form error message. */
+function statusFromMessage(message: string | null | undefined): number | null {
+	if (!message) return null;
+	const match = /\b(401|403|429|5\d\d)\b/.exec(message);
+	return match ? Number(match[1]) : null;
 }
 
+/** Classifies a UserSession-style result value ({status, error, retryAfterMs}). */
+function classifyResultValue(value: unknown) {
+	const v = value as {
+		status?: unknown;
+		error?: unknown;
+		retryAfterMs?: unknown;
+	} | null;
+	return classifyHttpError(
+		typeof v?.status === 'number' ? v.status : 0,
+		typeof v?.error === 'string' ? v.error : null,
+		typeof v?.retryAfterMs === 'number' ? v.retryAfterMs : null,
+	);
+}
+
+/**
+ * Bounded retry loop for one Discord call: retries transient failures
+ * (429 with Discord's Retry-After, 5xx, network/timeout - including thrown
+ * errors) with exponential backoff, never retries auth rejections.
+ */
 async function withRetries<T>(fn: (attempt: number) => Promise<T>, opts?: { attempts?: number; baseMs?: number; shouldRetry?: (value: T) => boolean; }): Promise<{ value: T; attempts: number }>{
 	const attempts = opts?.attempts ?? MAX_ATTEMPTS;
+	const backoff = (attempt: number) =>
+		Math.min(15_000, (opts?.baseMs ?? 1500) * Math.pow(2, attempt - 1));
 	let last!: T;
 	for (let attempt = 1; attempt <= attempts; attempt++) {
-		last = await fn(attempt);
+		try {
+			last = await fn(attempt);
+		} catch (error) {
+			const message =
+				error instanceof Error ? error.message : String(error);
+			const classified = classifyHttpError(
+				statusFromMessage(message) ?? 0,
+				message,
+			);
+			if (!classified.retryable || attempt === attempts) throw error;
+			await sleep(classified.retryAfterMs ?? backoff(attempt));
+			continue;
+		}
 		if (!opts?.shouldRetry?.(last) || attempt === attempts) {
 			return { value: last, attempts: attempt };
 		}
-		const backoff = Math.min(15_000, (opts?.baseMs ?? 1500) * Math.pow(2, attempt - 1));
-		await sleep(backoff);
+		const classified = classifyResultValue(last);
+		await sleep(classified.retryAfterMs ?? backoff(attempt));
 	}
 	return { value: last, attempts };
 }
@@ -124,6 +164,12 @@ export type AutoSettings = {
 	 * automation buttons. Unset means enabled (previous behaviour).
 	 */
 	automationEnabled?: boolean;
+	/**
+	 * Called once when a session is rejected by Discord (401/403) and
+	 * disabled in-memory. The wiring uses it to persist the token's stored
+	 * status as invalid so restarts do not resurrect the dead session.
+	 */
+	onSessionRejected?(label: string, status: number): void;
 };
 
 export type RunAllOptions = {
@@ -146,10 +192,25 @@ export type AccountSummary = {
 	quests: number;
 };
 
+export type SessionHealth = {
+	label: string;
+	state: 'active' | 'failed' | 'rejected' | 'unknown';
+	httpStatus: number | null;
+	category: HttpErrorCategory | null;
+	lastError: string | null;
+	lastFailureAt: string | null;
+	lastSuccessAt: string | null;
+	disabled: boolean;
+	failures: number;
+	successes: number;
+};
+
 export type AutoRunSummary = {
 	completed: number;
 	failed: number;
 	skipped: number;
+	/** Quests never started because the queue was stopped first. */
+	pending?: number;
 	results: {
 		questId: string;
 		quest: string;
@@ -183,13 +244,18 @@ export class AutoService {
 	private readonly stopRequested = new Set<string>();
 	private readonly running = new Set<string>();
 	/**
-	 * Sessions Discord rejected with 401, by label -> session object. A dead
-	 * token (reset, revoked, copied incompletely) would otherwise be
-	 * retried by every auto-pilot sweep forever. Keyed by the session
-	 * object so a genuinely replaced token (new session) is not blocked,
-	 * while re-adding the same dead token stays blocked.
+	 * Per-session health (last HTTP status/category, success/failure times,
+	 * disabled flag), by label -> session object. A dead token (reset,
+	 * revoked, copied incompletely) would otherwise be retried by every
+	 * auto-pilot sweep forever. Keyed by the session object so a genuinely
+	 * replaced token (new session) is not blocked, while re-adding the
+	 * same dead token stays blocked. In-memory only - the stored token
+	 * status in the database is updated separately via onSessionRejected.
 	 */
-	private readonly unauthorizedSessions = new Map<string, UserSession>();
+	private readonly sessionHealth = new Map<
+		string,
+		SessionHealth & { session: UserSession }
+	>();
 
 	constructor(
 		private readonly sessionsProvider: (
@@ -227,47 +293,116 @@ export class AutoService {
 
 	private sessionsOf(scope: AccountScope): SessionEntry[] {
 		return this.resolveSessions(scope).filter(
-			(entry) =>
-				this.unauthorizedSessions.get(entry.label) !== entry.session,
+			(entry) => !this.isUnauthorizedSession(entry.label, entry.session),
 		);
 	}
 
 	/**
-	 * Marks a session unusable after Discord answered 401. Logged once per
-	 * session object; returns true when the status was a 401. The token row
-	 * itself is untouched - removal stays an explicit operator action
-	 * (`!token remove <id>`).
+	 * Records one session call outcome for diagnostics and applies the
+	 * auth-rejection rule: 401/403 disables the session (logged once,
+	 * persisted via onSessionRejected) so it is never retried; successes
+	 * only update the health snapshot. Returns the classification.
 	 */
-	private markUnauthorized(
+	private recordSessionResult(
 		label: string,
 		session: UserSession,
 		status: number,
-	): boolean {
-		if (status !== 401) return false;
-		if (this.unauthorizedSessions.get(label) === session) return true;
+		errorText?: string | null,
+		retryAfterMs?: number | null,
+	) {
+		const classified = classifyHttpError(status, errorText, retryAfterMs);
+		const now = new Date().toISOString();
 
-		this.unauthorizedSessions.set(label, session);
-		Logger.error(
-			`User session "${label}" was rejected by Discord (401 Unauthorized) - marking it unusable so it is not retried again. Remove it with !token list / !token remove <id>.`,
-		);
-		return true;
+		let health = this.sessionHealth.get(label);
+		if (!health || health.session !== session) {
+			health = {
+				label,
+				session,
+				state: 'unknown',
+				httpStatus: null,
+				category: null,
+				lastError: null,
+				lastFailureAt: null,
+				lastSuccessAt: null,
+				disabled: false,
+				failures: 0,
+				successes: 0,
+			};
+			this.sessionHealth.set(label, health);
+		}
+
+		if (status >= 200 && status < 300) {
+			health.httpStatus = status;
+			health.category = null;
+			health.lastError = null;
+			health.lastSuccessAt = now;
+			health.successes++;
+			if (!health.disabled) health.state = 'active';
+			return classified;
+		}
+
+		health.failures++;
+		health.httpStatus = status;
+		health.category = classified.category;
+		health.lastError = (errorText ?? `HTTP ${status}`).slice(0, 300);
+		health.lastFailureAt = now;
+
+		if (classified.authRejected) {
+			if (!health.disabled) {
+				health.disabled = true;
+				health.state = 'rejected';
+				Logger.error(
+					`User session "${label}" was rejected by Discord (${status} ${classified.category === 'forbidden' ? 'Forbidden' : 'Unauthorized'}) - marking it unusable so it is not retried again. Remove it with !token list / !token remove <id>.`,
+				);
+				try {
+					this.settings?.onSessionRejected?.(label, status);
+				} catch {
+					// Persistence is best-effort; the in-memory block stands.
+				}
+			}
+		} else if (!health.disabled) {
+			health.state = 'failed';
+		}
+
+		return classified;
 	}
 
 	private isUnauthorizedSession(
 		label: string,
 		session: UserSession | null | undefined,
 	): boolean {
-		return (
-			session != null &&
-			this.unauthorizedSessions.get(label) === session
-		);
+		if (session == null) return false;
+		const health = this.sessionHealth.get(label);
+		return health?.disabled === true && health.session === session;
 	}
 
 	private looksUnauthorized(result: AutoRunResult): boolean {
 		return (
 			/\b401\b/.test(result.error ?? '') ||
-			/401: Unauthorized/.test(result.message)
+			/\b403\b/.test(result.error ?? '') ||
+			/401: Unauthorized/.test(result.message) ||
+			/403: Forbidden/.test(result.message)
 		);
+	}
+
+	/** Health snapshot of every session seen this run (never credentials). */
+	getSessionHealth(): SessionHealth[] {
+		return [...this.sessionHealth.values()].map((health) => ({
+			label: health.label,
+			state: health.state,
+			httpStatus: health.httpStatus,
+			category: health.category,
+			lastError: health.lastError,
+			lastFailureAt: health.lastFailureAt,
+			lastSuccessAt: health.lastSuccessAt,
+			disabled: health.disabled,
+			failures: health.failures,
+			successes: health.successes,
+		}));
+	}
+
+	getSessionHealthByLabel(label: string): SessionHealth | undefined {
+		return this.getSessionHealth().find((health) => health.label === label);
 	}
 
 	enabled(scope: AccountScope = OPERATOR_SCOPE): boolean {
@@ -364,6 +499,23 @@ export class AutoService {
 					entry.session.whoami(),
 					entry.session.listQuests(),
 				]);
+
+				this.recordSessionResult(
+					entry.label,
+					entry.session,
+					identity.status,
+					identity.error,
+					identity.retryAfterMs,
+				);
+				if (!quests.ok) {
+					this.recordSessionResult(
+						entry.label,
+						entry.session,
+						quests.status,
+						quests.error,
+						quests.retryAfterMs,
+					);
+				}
 
 				return {
 					label: entry.label,
@@ -565,7 +717,7 @@ export class AutoService {
 			if (!entry) return null;
 
 			const response = await entry.session.listQuests();
-			this.markUnauthorized(entry.label, entry.session, response.status);
+			this.recordSessionResult(entry.label, entry.session, response.status, response.error, response.retryAfterMs);
 			if (!response.ok || !response.data) {
 				Logger.warn(
 					`User session "${entry.label}" could not read the quests: ${
@@ -583,7 +735,7 @@ export class AutoService {
 
 		for (const entry of entries) {
 			const response = await entry.session.listQuests();
-			this.markUnauthorized(entry.label, entry.session, response.status);
+			this.recordSessionResult(entry.label, entry.session, response.status, response.error, response.retryAfterMs);
 
 			if (!response.ok || !response.data) {
 				Logger.warn(
@@ -615,7 +767,7 @@ export class AutoService {
 		return Promise.all(
 			this.sessionsOf(scope).map(async (entry) => {
 				const response = await entry.session.listQuests();
-				this.markUnauthorized(entry.label, entry.session, response.status);
+				this.recordSessionResult(entry.label, entry.session, response.status, response.error, response.retryAfterMs);
 
 				if (!response.ok || !response.data) {
 					Logger.warn(
@@ -671,7 +823,7 @@ export class AutoService {
 		const lists = await Promise.all(
 			entries.map(async (entry) => {
 				const response = await entry.session.listQuests();
-				this.markUnauthorized(entry.label, entry.session, response.status);
+				this.recordSessionResult(entry.label, entry.session, response.status, response.error, response.retryAfterMs);
 
 				if (!response.ok || !response.data) {
 					const message = `User session "${entry.label}" could not read the quests: ${response.error ?? response.status}`;
@@ -884,7 +1036,7 @@ export class AutoService {
 					attempts: MAX_ATTEMPTS,
 					shouldRetry: (res) =>
 						!res.ok &&
-						isRetryableMessage(res.error ?? String(res.status)),
+						classifyHttpError(res.status, res.error, res.retryAfterMs).retryable,
 				},
 			);
 			const enroll = enrollResult.value;
@@ -980,7 +1132,7 @@ export class AutoService {
 					attempts: MAX_ATTEMPTS,
 					shouldRetry: (res) =>
 						!res.ok &&
-						isRetryableMessage(res.error ?? String(res.status)),
+						classifyHttpError(res.status, res.error, res.retryAfterMs).retryable,
 				},
 			);
 			const response = responseResult.value;
@@ -1027,7 +1179,7 @@ export class AutoService {
 					attempts: MAX_ATTEMPTS,
 					shouldRetry: (res) =>
 						!res.ok &&
-						isRetryableMessage(res.error ?? String(res.status)),
+						classifyHttpError(res.status, res.error, res.retryAfterMs).retryable,
 				},
 			);
 			const response = responseResult.value;
@@ -1136,7 +1288,7 @@ export class AutoService {
 					attempts: MAX_ATTEMPTS,
 					shouldRetry: (res) =>
 						!res.ok &&
-						isRetryableMessage(res.error ?? String(res.status)),
+						classifyHttpError(res.status, res.error, res.retryAfterMs).retryable,
 				},
 			);
 			const response = responseResult.value;
@@ -1226,6 +1378,7 @@ export class AutoService {
 				completed: 0,
 				failed: 0,
 				skipped: 0,
+				pending: 0,
 				results: [],
 				accounts: [],
 			};
@@ -1249,6 +1402,7 @@ export class AutoService {
 				completed: 0,
 				failed: 0,
 				skipped: 0,
+				pending: 0,
 				results: [],
 				accounts: jobs.length
 					? [...new Set(jobs.map((job) => job.account))]
@@ -1272,8 +1426,11 @@ export class AutoService {
 			const concurrency = Math.max(1, Math.min(2, jobs.length));
 			const results: AutoRunSummary['results'] = new Array(jobs.length);
 			// Indexes skipped locally because their session was removed from
-			// rotation (401) - counted as skipped, not failed, in the summary.
+			// rotation (401/403) - counted as skipped, not failed, in the
+			// summary. Indexes never started because the queue was stopped
+			// are counted separately as pending.
 			const rotationSkipped = new Set<number>();
+			const pendingIndexes = new Set<number>();
 			let nextIndex = 0;
 
 			const worker = async (): Promise<void> => {
@@ -1291,43 +1448,97 @@ export class AutoService {
 
 					const sessionUsed = sessions.get(job.account) ?? null;
 
-					// A session rejected with 401 earlier in this run is out
-					// of rotation - fail its remaining quests synthetically
+					// A session rejected with 401/403 earlier in this run is
+					// out of rotation - skip its remaining quests synthetically
 					// instead of sending a doomed request per quest.
 					if (this.isUnauthorizedSession(job.account, sessionUsed)) {
 						rotationSkipped.add(index);
+						const rejectedStatus =
+							this.getSessionHealthByLabel(job.account)
+								?.httpStatus ?? 401;
+						const rejectedWord =
+							rejectedStatus === 403 ? 'Forbidden' : 'Unauthorized';
+						results[index] = {
+							questId: job.quest.id,
+							quest: job.quest.config.messages.quest_name,
+							account: job.account,
+							message: `Skipped: this session was rejected by Discord (${rejectedStatus} ${rejectedWord}) and has been removed from rotation. Remove it with !token remove <id>.`,
+							finished: false,
+							taskType: AutoService.taskTypeOf(job.quest),
+							progress: 0,
+							target: AutoService.targetOf(job.quest),
+							error: `${rejectedStatus}: ${rejectedWord}`,
+						};
+						continue;
+					}
+
+					// Stopped before this quest ever started: pending, not
+					// failed and not completed.
+					if (this.isStopping(scope)) {
+						pendingIndexes.add(index);
+						const pendingTask = AutoService.taskTypeOf(job.quest);
 						results[index] = {
 							questId: job.quest.id,
 							quest: job.quest.config.messages.quest_name,
 							account: job.account,
 							message:
-								'Skipped: this session token was rejected by Discord (401 Unauthorized) and has been removed from rotation. Remove it with !token remove <id>.',
+								'Pending: the queue was stopped before this quest started.',
 							finished: false,
-							taskType: AutoService.taskTypeOf(job.quest),
-							progress: 0,
+							taskType: pendingTask,
+							progress: pendingTask
+								? (job.quest.user_status?.progress?.[pendingTask]
+										?.value ?? 0)
+								: 0,
 							target: AutoService.targetOf(job.quest),
-							error: '401: Unauthorized',
+							error: 'Queue stopped before start',
 						};
 						continue;
 					}
 
-					const result = await this.runWithSession(
-						scope,
-						job.quest,
-						sessionUsed,
-						job.account,
-						(progress) =>
-							onProgress?.(
-								job.quest,
-								progress,
-								index,
-								jobs.length,
-								job.account,
-							),
-					);
+					// One quest throwing (network error escaping the session
+					// layer) must not kill the whole queue: record it as this
+					// quest's failure and continue with the independent ones.
+					let result: AutoRunResult;
+					try {
+						result = await this.runWithSession(
+							scope,
+							job.quest,
+							sessionUsed,
+							job.account,
+							(progress) =>
+								onProgress?.(
+									job.quest,
+									progress,
+									index,
+									jobs.length,
+									job.account,
+								),
+						);
+					} catch (error) {
+						const message =
+							error instanceof Error ? error.message : String(error);
+						result = {
+							finished: false,
+							progress:
+								job.quest.user_status?.progress?.[
+									AutoService.taskTypeOf(job.quest) ?? ''
+								]?.value ?? 0,
+							target: AutoService.targetOf(job.quest),
+							taskType: AutoService.taskTypeOf(job.quest),
+							message: `Quest attempt failed: ${message}`,
+							error: message,
+						};
+					}
 
-					if (sessionUsed && this.looksUnauthorized(result)) {
-						this.markUnauthorized(job.account, sessionUsed, 401);
+					if (sessionUsed && result.finished) {
+						this.recordSessionResult(job.account, sessionUsed, 200, null);
+					} else if (sessionUsed && this.looksUnauthorized(result)) {
+						this.recordSessionResult(
+							job.account,
+							sessionUsed,
+							statusFromMessage(result.error ?? result.message) ?? 401,
+							result.error ?? result.message,
+						);
 					}
 
 					results[index] = {
@@ -1352,6 +1563,7 @@ export class AutoService {
 				summary.results.push(result);
 
 				if (result.finished) summary.completed++;
+				else if (pendingIndexes.has(index)) summary.pending = (summary.pending ?? 0) + 1;
 				else if (rotationSkipped.has(index) || this.isStopping(scope))
 					summary.skipped++;
 				else summary.failed++;
