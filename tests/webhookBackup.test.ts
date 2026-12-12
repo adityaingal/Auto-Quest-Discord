@@ -190,3 +190,28 @@ test('restore merges announcement history that is missing from the snapshot', as
 	assert.equal(row.message_id, 'msg-9');
 	assert.equal(row.announcement_status, 'announced');
 });
+
+test('status view reports configuration and last verified backup without credentials', async (t) => {
+	const h = harness(t);
+
+	const before = h.service.statusView();
+	assert.equal(before.enabled, true);
+	assert.equal(before.webhookConfigured, true);
+	assert.equal(before.webhookId, '123');
+	assert.equal(before.hash, null);
+	assert.equal(before.lastSuccessAt, null);
+
+	assert.equal((await h.service.run()).status, 'uploaded');
+
+	const after = h.service.statusView();
+	assert.equal(after.hash?.length, 64);
+	assert.equal(after.messageId, 'msg-1');
+	assert.ok((after.size ?? 0) > 0);
+	assert.ok(after.lastSuccessAt);
+	assert.equal(after.lastError, null);
+
+	// Redaction: the webhook URL/token must never appear in diagnostics.
+	const serialized = JSON.stringify(after);
+	assert.ok(!serialized.includes('api/webhooks'));
+	assert.ok(!serialized.includes(WEBHOOK_URL));
+});

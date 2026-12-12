@@ -45,6 +45,22 @@ type Settings = Pick<
 	'webhookBackupEnabled' | 'webhookBackupIntervalMinutes' | 'webhookBackupMaxBytes'
 >;
 
+/** Redacted diagnostics for `!admin webhook-backup status` - never the URL. */
+export type WebhookBackupStatusView = {
+	enabled: boolean;
+	webhookConfigured: boolean;
+	webhookId: string | null;
+	intervalMinutes: number;
+	maxBytes: number;
+	hash: string | null;
+	size: number | null;
+	messageId: string | null;
+	generatedAt: string | null;
+	lastAttemptAt: string | null;
+	lastSuccessAt: string | null;
+	lastError: string | null;
+};
+
 export type WebhookBackupServiceOptions = {
 	config: Config;
 	database: Database;
@@ -146,6 +162,28 @@ export class WebhookBackupService {
 		}
 
 		return hash.digest('hex');
+	}
+
+	/** Current backup configuration + last verified state (no credentials). */
+	statusView(): WebhookBackupStatusView {
+		const settings = this.settings();
+		const target = this.target();
+		const state = this.options.repositories.getWebhookBackupState();
+
+		return {
+			enabled: settings.webhookBackupEnabled,
+			webhookConfigured: target !== null,
+			webhookId: target?.id ?? null,
+			intervalMinutes: settings.webhookBackupIntervalMinutes,
+			maxBytes: settings.webhookBackupMaxBytes,
+			hash: state.hash ?? null,
+			size: state.size ?? null,
+			messageId: state.message_id ?? null,
+			generatedAt: state.generated_at ?? null,
+			lastAttemptAt: state.last_attempt_at ?? null,
+			lastSuccessAt: state.last_success_at ?? null,
+			lastError: state.last_error ?? null,
+		};
 	}
 
 	/** Creates a snapshot, uploads it once, and records only verified state. */

@@ -67,7 +67,7 @@ const PREFIX_HELP = [
 	'`!admin reload` - reload the catalogue and configuration',
 	'`!admin backup` - write a database backup',
 	'`!admin restore <file>` - restore a backup',
-	'`!admin webhook-backup [run|restore]` - upload or restore a verified snapshot',
+	'`!admin webhook-backup [run|restore|status]` - backup DB snapshots to the Discord webhook channel',
 	'`!admin settings` - show effective monitoring/media/membership/backup config',
 	'`!admin maintenance` - toggle maintenance mode',
 	'`!admin config <key> <value>` - write a configuration value',
@@ -777,6 +777,42 @@ async function handleAdmin(
 		case 'webhook-backup': {
 			const action = (rest[0] ?? 'run').toLowerCase();
 
+			if (action === 'status') {
+				const view = services.webhookBackupService.statusView();
+				await reply(
+					message,
+					infoEmbed(
+						'WEBHOOK BACKUP STATUS',
+						view.enabled
+							? 'Backups are **enabled**.'
+							: 'Backups are **disabled** (set `WEBHOOK_BACKUP_ENABLED=true` and redeploy, or enable it with `!admin settings`).',
+						[
+							{
+								name: 'Webhook',
+								value: view.webhookConfigured
+									? `Configured (id \`${view.webhookId}\`)`
+									: 'Not configured - set `WEBHOOK_URL` to a webhook in a private backups channel.',
+							},
+							{
+								name: 'Schedule',
+								value: `Every ${view.intervalMinutes} minute(s), max ${Math.floor(view.maxBytes / (1024 * 1024))} MB per snapshot. Identical databases are not uploaded twice.`,
+							},
+							{
+								name: 'Last verified backup',
+								value: view.hash
+									? `${view.generatedAt ?? 'unknown time'} · ${(view.size ?? 0).toLocaleString()} bytes · hash \`${view.hash.slice(0, 16)}…\` · message \`${view.messageId ?? '-'}\``
+									: 'none yet - run `!admin webhook-backup run`',
+							},
+							{
+								name: 'Last attempt',
+								value: `${view.lastAttemptAt ?? 'never'} · last success: ${view.lastSuccessAt ?? 'never'}${view.lastError ? ` · last error: ${view.lastError.slice(0, 200)}` : ''}`,
+							},
+						],
+					),
+				);
+				return;
+			}
+
 			if (action === 'restore') {
 				const result = await services.webhookBackupService.restore(
 					scope.userId,
@@ -792,7 +828,7 @@ async function handleAdmin(
 
 			if (action !== 'run') {
 				await message.reply(
-					'Usage: `!admin webhook-backup [run|restore]`',
+					'Usage: `!admin webhook-backup [run|restore|status]`',
 				);
 				return;
 			}
