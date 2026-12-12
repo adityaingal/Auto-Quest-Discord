@@ -182,6 +182,14 @@ function sleep(ms: number): Promise<void> {
 export class AutoService {
 	private readonly stopRequested = new Set<string>();
 	private readonly running = new Set<string>();
+	/**
+	 * Sessions Discord rejected with 401, by label -> session object. A dead
+	 * token (reset, revoked, copied incompletely) would otherwise be
+	 * retried by every auto-pilot sweep forever. Keyed by the session
+	 * object so a genuinely replaced token (new session) is not blocked,
+	 * while re-adding the same dead token stays blocked.
+	 */
+	private readonly unauthorizedSessions = new Map<string, UserSession>();
 
 	constructor(
 		private readonly sessionsProvider: (
@@ -218,7 +226,48 @@ export class AutoService {
 	}
 
 	private sessionsOf(scope: AccountScope): SessionEntry[] {
-		return this.resolveSessions(scope);
+		return this.resolveSessions(scope).filter(
+			(entry) =>
+				this.unauthorizedSessions.get(entry.label) !== entry.session,
+		);
+	}
+
+	/**
+	 * Marks a session unusable after Discord answered 401. Logged once per
+	 * session object; returns true when the status was a 401. The token row
+	 * itself is untouched - removal stays an explicit operator action
+	 * (`!token remove <id>`).
+	 */
+	private markUnauthorized(
+		label: string,
+		session: UserSession,
+		status: number,
+	): boolean {
+		if (status !== 401) return false;
+		if (this.unauthorizedSessions.get(label) === session) return true;
+
+		this.unauthorizedSessions.set(label, session);
+		Logger.error(
+			`User session "${label}" was rejected by Discord (401 Unauthorized) - marking it unusable so it is not retried again. Remove it with !token list / !token remove <id>.`,
+		);
+		return true;
+	}
+
+	private isUnauthorizedSession(
+		label: string,
+		session: UserSession | null | undefined,
+	): boolean {
+		return (
+			session != null &&
+			this.unauthorizedSessions.get(label) === session
+		);
+	}
+
+	private looksUnauthorized(result: AutoRunResult): boolean {
+		return (
+			/\b401\b/.test(result.error ?? '') ||
+			/401: Unauthorized/.test(result.message)
+		);
 	}
 
 	enabled(scope: AccountScope = OPERATOR_SCOPE): boolean {
@@ -516,6 +565,7 @@ export class AutoService {
 			if (!entry) return null;
 
 			const response = await entry.session.listQuests();
+			this.markUnauthorized(entry.label, entry.session, response.status);
 			if (!response.ok || !response.data) {
 				Logger.warn(
 					`User session "${entry.label}" could not read the quests: ${
@@ -533,6 +583,7 @@ export class AutoService {
 
 		for (const entry of entries) {
 			const response = await entry.session.listQuests();
+			this.markUnauthorized(entry.label, entry.session, response.status);
 
 			if (!response.ok || !response.data) {
 				Logger.warn(
@@ -564,6 +615,7 @@ export class AutoService {
 		return Promise.all(
 			this.sessionsOf(scope).map(async (entry) => {
 				const response = await entry.session.listQuests();
+				this.markUnauthorized(entry.label, entry.session, response.status);
 
 				if (!response.ok || !response.data) {
 					Logger.warn(
@@ -619,6 +671,7 @@ export class AutoService {
 		const lists = await Promise.all(
 			entries.map(async (entry) => {
 				const response = await entry.session.listQuests();
+				this.markUnauthorized(entry.label, entry.session, response.status);
 
 				if (!response.ok || !response.data) {
 					const message = `User session "${entry.label}" could not read the quests: ${response.error ?? response.status}`;
@@ -1233,10 +1286,31 @@ export class AutoService {
 						await sleep(1500);
 					}
 
+					const sessionUsed = sessions.get(job.account) ?? null;
+
+					// A session rejected with 401 earlier in this run is out
+					// of rotation - fail its remaining quests synthetically
+					// instead of sending a doomed request per quest.
+					if (this.isUnauthorizedSession(job.account, sessionUsed)) {
+						results[index] = {
+							questId: job.quest.id,
+							quest: job.quest.config.messages.quest_name,
+							account: job.account,
+							message:
+								'Skipped: this session token was rejected by Discord (401 Unauthorized) and has been removed from rotation. Remove it with !token remove <id>.',
+							finished: false,
+							taskType: AutoService.taskTypeOf(job.quest),
+							progress: 0,
+							target: AutoService.targetOf(job.quest),
+							error: '401: Unauthorized',
+						};
+						continue;
+					}
+
 					const result = await this.runWithSession(
 						scope,
 						job.quest,
-						sessions.get(job.account) ?? null,
+						sessionUsed,
 						job.account,
 						(progress) =>
 							onProgress?.(
@@ -1247,6 +1321,10 @@ export class AutoService {
 								job.account,
 							),
 					);
+
+					if (sessionUsed && this.looksUnauthorized(result)) {
+						this.markUnauthorized(job.account, sessionUsed, 401);
+					}
 
 					results[index] = {
 						questId: job.quest.id,

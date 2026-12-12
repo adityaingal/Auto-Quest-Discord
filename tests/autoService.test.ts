@@ -188,6 +188,73 @@ test('the automation kill-switch blocks runAll without touching sessions', async
 	assert.equal(fake.calls.length, 0);
 });
 
+/** A session whose token Discord rejects with 401 on every read. */
+class DeadSession extends FakeSession {
+	listCalls = 0;
+
+	async listQuests() {
+		this.listCalls++;
+		return {
+			ok: false,
+			status: 401,
+			data: null,
+			error: '401: Unauthorized',
+		} as never;
+	}
+}
+
+/** A session that reads fine but dies (401) on the first enroll. */
+class DyingSession extends FakeSession {
+	enrollCalls = 0;
+
+	async enroll() {
+		this.enrollCalls++;
+		return {
+			ok: false,
+			status: 401,
+			data: null,
+			error: '401: Unauthorized',
+		} as never;
+	}
+}
+
+test('a session rejected with 401 is not retried by later plans', async () => {
+	const dead = new DeadSession('main');
+	const service = new AutoService(() => [
+		{ label: 'main', session: dead.asSession() },
+	]);
+
+	const first = await service.planQueueDetailed(SCOPE);
+	assert.equal(first.jobs.length, 0);
+	assert.equal(dead.listCalls, 1);
+
+	// The dead session is out of rotation: no second read is attempted.
+	const second = await service.planQueueDetailed(SCOPE);
+	assert.equal(second.jobs.length, 0);
+	assert.equal(dead.listCalls, 1);
+});
+
+test('a 401 mid-run skips the remaining quests of that session', async () => {
+	const dying = new DyingSession('main', [
+		quest({ WATCH_VIDEO: { target: 40 } }, 3600_000, 'quest-1', 'One'),
+		quest({ WATCH_VIDEO: { target: 40 } }, 3600_000, 'quest-2', 'Two'),
+	]);
+	const service = new AutoService(() => [
+		{ label: 'main', session: dying.asSession() },
+	]);
+
+	const summary = await service.runAll(SCOPE);
+	assert.equal(summary.completed, 0);
+	assert.equal(summary.failed, 2);
+	// Only the first quest was sent to Discord; the second was skipped
+	// locally after the session was marked unauthorized.
+	assert.equal(dying.enrollCalls, 1);
+	assert.ok(
+		summary.results[1]?.message.includes('removed from rotation'),
+		`expected rotation-skip message, got: ${summary.results[1]?.message}`,
+	);
+});
+
 test('the plan holds the quests of every account', async () => {
 	const first = new FakeSession('first', [quest({ WATCH_VIDEO: { target: 40 } })]);
 	const second = new FakeSession('second', [
