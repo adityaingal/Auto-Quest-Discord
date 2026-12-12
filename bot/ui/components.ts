@@ -49,6 +49,17 @@ export function buildQuestSelect(
 		});
 	}
 
+	// Discord rejects a select menu with 0 options (BASE_TYPE_BAD_LENGTH)
+	// even when disabled - send one disabled placeholder instead.
+	if (quests.length === 0) {
+		menu.setDisabled(true);
+		menu.addOptions({
+			label: 'No quests available',
+			description: 'There are no quests in this list right now',
+			value: '__none__',
+		});
+	}
+
 	return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
 }
 

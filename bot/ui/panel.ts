@@ -343,12 +343,23 @@ export function buildOwnerPanel(page = 0, group?: string): PanelPayload {
 		.setMinValues(1)
 		.setMaxValues(1)
 		.setOptions(
-			slice.map((command) => ({
-				label: command.label.slice(0, 100),
-				description: command.description.slice(0, 100),
-				value: command.id,
-			})),
+			slice.length > 0
+				? slice.map((command) => ({
+						label: command.label.slice(0, 100),
+						description: command.description.slice(0, 100),
+						value: command.id,
+				  }))
+				: [
+						{
+							// Discord rejects 0-option menus even when disabled.
+							label: 'No commands in this group',
+							description: 'Try !panel without a group',
+							value: '__none__',
+						},
+				  ],
 		);
+
+	if (slice.length === 0) menu.setDisabled(true);
 
 	return {
 		embeds: [ownerPanelEmbed(safePage, pages, commands.length, group)],
@@ -751,13 +762,23 @@ export function buildQuestPanel(
 	const safePage = Math.min(Math.max(page, 0), totalPages - 1);
 	const account = accountSegment(accountLabel);
 
+	// Discord rejects a select menu with 0 options (BASE_TYPE_BAD_LENGTH):
+	// when the active filter has no quests on this page, omit the menu row
+	// entirely instead of sending an empty dropdown.
+	const pageSlice = filtered.slice(
+		safePage * PANEL_PAGE,
+		safePage * PANEL_PAGE + PANEL_PAGE,
+	);
+
 	return {
 		embeds: [questPanelEmbed(quest, accountLabel, filter)],
 		components: [
 			actionButtons(quest, account, filter, automationEnabled),
 			filterButtons(filter, account),
 			automationRow(account, filter, automationEnabled),
-			questSelectMenu(filtered, quest.id, safePage, account, filter),
+			...(pageSlice.length > 0
+				? [questSelectMenu(filtered, quest.id, safePage, account, filter)]
+				: []),
 			...(totalPages > 1
 				? [navButtons(safePage, totalPages, quest.id, account, filter)]
 				: []),
@@ -986,11 +1007,10 @@ export async function renderQuestPanel(
 		};
 	}
 
-	const wanted =
-		questId ??
-		filtered[0]?.id ??
-		list.quests[0]?.id ??
-		null;
+	// No fallback to an unfiltered quest: an empty filter must show the
+	// "no quests in this filter" view, not a quest from another filter
+	// (which also produced an empty dropdown downstream).
+	const wanted = questId ?? filtered[0]?.id ?? null;
 
 	if (!wanted) {
 		return {

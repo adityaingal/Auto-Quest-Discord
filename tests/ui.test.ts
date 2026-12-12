@@ -16,6 +16,7 @@ import {
 import {
 	buildOwnerPanel,
 	buildOwnerProfilePanel,
+	buildQuestPanel,
 	filterQuests,
 	OWNER_COMMANDS,
 	OWNER_COMMAND_IDS,
@@ -32,6 +33,7 @@ import {
 } from '../bot/utils/errors';
 import { loadConfig } from '../bot/config';
 import { QuestEligibility } from '../bot/models/enums';
+import { buildQuestSelect } from '../bot/ui/components';
 import { InteractionRouter } from '../bot/commands/interactions';
 import { handlePrefixCommand } from '../bot/commands/prefix';
 
@@ -151,6 +153,45 @@ test('the manual filter keeps only manual/unsupported quests', () => {
 		['b', 'c'],
 	);
 	assert.equal(filterQuests(quests, 'all').length, 4);
+});
+
+test('the quest panel never sends a select menu with zero options', () => {
+	// Regression: an empty filter (e.g. Manual with no manual quests) used
+	// to build a 0-option dropdown -> Discord BASE_TYPE_BAD_LENGTH.
+	const detail = {
+		...questStub(),
+		description: null,
+		sharePolicy: null,
+		ctaLabel: null,
+		ctaLink: null,
+		videoUrl: null,
+		thumbnailUrl: null,
+	};
+	const panel = buildQuestPanel(detail as never, [questStub()], 0, null, 'manual');
+
+	assert.ok(panel.components.length <= 5);
+	for (const row of panel.components) {
+		for (const component of row.toJSON().components as Array<{
+			type?: number;
+			options?: unknown[];
+		}>) {
+			if (component.type === 3) {
+				assert.ok((component.options?.length ?? 0) >= 1);
+			}
+		}
+	}
+});
+
+test('the legacy quest dropdown falls back to a disabled placeholder', () => {
+	const row = buildQuestSelect([], 0).toJSON();
+	const menu = row.components[0] as {
+		disabled?: boolean;
+		options: { value: string }[];
+	};
+
+	assert.equal(menu.disabled, true);
+	assert.equal(menu.options.length, 1);
+	assert.equal(menu.options[0].value, '__none__');
 });
 
 test('the results embed summarises stored attempts without claiming rewards', () => {
