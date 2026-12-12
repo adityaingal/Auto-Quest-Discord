@@ -636,7 +636,11 @@ function queueSupportLabel(entry: QueueEntry): string {
 	return 'Supported';
 }
 
-function currentQuestBox(entry: QueueEntry): string {
+function currentQuestBox(
+	entry: QueueEntry,
+	position: number,
+	total: number,
+): string {
 	const status =
 		entry.state === 'running' ? 'PROCESSING' : 'WAITING';
 	const icon = entry.state === 'running' ? '🔵' : '🟡';
@@ -657,6 +661,7 @@ function currentQuestBox(entry: QueueEntry): string {
 		`│ Progress: ${progress}`,
 		`│ Started: ${queueClock(entry.startedAt)}`,
 		`│ Type: ${queueSupportLabel(entry)} (${entry.taskType ?? 'unknown'})`,
+		`│ Queue Position: ${position}/${total}`,
 		'╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯',
 		'```',
 	].join('\n');
@@ -665,10 +670,15 @@ function currentQuestBox(entry: QueueEntry): string {
 function completedQuestBox(entry: QueueEntry): string {
 	const name = entry.name.slice(0, 60);
 	const idPart = entry.questId ? ` (${entry.questId})` : '';
+	const progress =
+		entry.target > 0
+			? `${queuePercent(entry)}% (${entry.value}s/${entry.target}s)`
+			: '100%';
 	return [
 		'╭─ 🟢 QUEST COMPLETED ─╮',
 		`│ ${name}${idPart}`,
-		'│ Status: VERIFIED · Progress: 100%',
+		`│ Account: ${entry.account}`,
+		`│ Status: VERIFIED · Progress: ${progress}`,
 		`│ Completed: ${queueClock(entry.completedAt)}`,
 		'╰──────────────╯',
 	].join('\n');
@@ -709,7 +719,7 @@ export function questQueueEmbed(
 
 	const embed = new EmbedBuilder()
 		.setColor(COLORS.primary)
-		.setTitle('QUEST COMPLETION LIVE PANEL')
+		.setTitle('QUEST COMPLETION CENTER')
 		.setTimestamp();
 
 	const accountLine =
@@ -735,7 +745,11 @@ export function questQueueEmbed(
 			accountLine,
 			'',
 			current
-				? currentQuestBox(current)
+				? currentQuestBox(
+						current,
+						entries.indexOf(current) + 1,
+						entries.length,
+				  )
 				: 'No quest currently processing.',
 		]
 			.join('\n')
@@ -745,7 +759,7 @@ export function questQueueEmbed(
 	embed.addFields({
 		name: 'Queue Overview',
 		value:
-			`Total: ${totalCount} · Completed: ${completedCount} · ` +
+			`Total: ${totalCount} · Verified Completed: ${completedCount} · ` +
 			`Processing: ${runningEntries.length} · Pending: ${queuedEntries.length} · ` +
 			`Failed: ${failedEntries.length} · Skipped: ${skippedEntries.length} · ` +
 			`Manual Required: ${manualEntries.length}`,
@@ -780,7 +794,7 @@ export function questQueueEmbed(
 						.slice(0, 5)
 						.map(
 							(entry, index) =>
-								`🟡 WAITING #${index + 1} — **${entry.name.slice(0, 60)}** (\`${entry.account}\`)`,
+								`🟡 WAITING #${index + 1} — **${entry.name.slice(0, 60)}**${entry.questId ? ` (${entry.questId})` : ''} (\`${entry.account}\`)`,
 						)
 						.join('\n') +
 					  (queuedEntries.length > 5
@@ -805,7 +819,7 @@ export function questQueueEmbed(
 							const error = entry.errorMessage
 								? ` · ${entry.errorMessage.slice(0, 120)}`
 								: '';
-							return `🔴 **${entry.name.slice(0, 60)}** — ${category} · attempts: ${entry.attempts ?? 1}${error} · ${retry}`;
+							return `🔴 **${entry.name.slice(0, 60)}**${entry.questId ? ` (${entry.questId})` : ''} — ${category} · attempts: ${entry.attempts ?? 1}${error} · ${retry}`;
 						})
 						.join('\n') +
 					  (failedEntries.length > 5
@@ -819,6 +833,65 @@ export function questQueueEmbed(
 	});
 
 	return embed;
+}
+
+/**
+ * Rebuilds dashboard entries from persisted quest_progress rows (used to
+ * restore a live panel after a bot restart). Only the verified stored
+ * result maps to `done`; everything else stays failed/skipped/queued.
+ */
+export function queueEntriesFromResults(
+	rows: Array<{
+		quest_id: string;
+		status: string;
+		value: number;
+		target: number;
+		support_status?: string | null;
+		last_result?: string | null;
+		last_error?: string | null;
+		retry_count?: number;
+		account_label?: string | null;
+		enrolled_at?: string | null;
+		completed_at?: string | null;
+		last_attempt_at?: string | null;
+		updated_at?: string | null;
+	}>,
+	names: Map<string, string>,
+): QueueEntry[] {
+	return rows.map((row) => {
+		const verified =
+			row.last_result === 'completed_verified' ||
+			row.status === 'completed';
+		const manual =
+			row.last_result === 'manual_action_required' ||
+			row.last_result === 'unsupported' ||
+			row.support_status === 'manual_action_required' ||
+			row.support_status === 'unsupported';
+		const state: QueueEntry['state'] = verified
+			? 'done'
+			: manual
+				? 'skipped'
+				: row.last_result === 'failed' || row.last_error
+					? 'failed'
+					: 'queued';
+
+		return {
+			name: names.get(row.quest_id) ?? row.quest_id,
+			account: row.account_label ?? 'account',
+			taskType: null,
+			value: row.value,
+			target: row.target,
+			state,
+			questId: row.quest_id,
+			startedAt: row.enrolled_at ?? row.last_attempt_at ?? null,
+			completedAt: verified
+				? (row.completed_at ?? row.last_attempt_at ?? row.updated_at ?? null)
+				: null,
+			supportStatus: row.support_status ?? null,
+			attempts: (row.retry_count ?? 0) + (state === 'failed' ? 1 : 0),
+			errorMessage: verified ? null : (row.last_error ?? null),
+		};
+	});
 }
 
 export function errorEmbed(message: string): EmbedBuilder {

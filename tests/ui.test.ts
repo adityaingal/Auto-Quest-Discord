@@ -13,6 +13,7 @@ import {
 	questListEmbed,
 	questPanelEmbed,
 	questQueueEmbed,
+	queueEntriesFromResults,
 	questResultsEmbed,
 	type QueueEntry,
 } from '../bot/ui/embeds';
@@ -252,7 +253,9 @@ test('the live queue panel shows current, completed, pending and failed quests',
 	const json = questQueueEmbed(entries, ['main'], 1, 4).toJSON();
 	const description = json.description ?? '';
 
+	assert.equal(json.title, 'QUEST COMPLETION CENTER');
 	assert.ok(description.includes('CURRENT QUEST'));
+	assert.ok(description.includes('Queue Position: 1/4'));
 	assert.ok(description.includes('Running Quest'));
 	assert.ok(description.includes('run-1'));
 	assert.ok(description.includes('PROCESSING'));
@@ -269,15 +272,19 @@ test('the live queue panel shows current, completed, pending and failed quests',
 	const completed = fieldValue(json, 'Completed Quests');
 	assert.ok(completed.includes('QUEST COMPLETED'));
 	assert.ok(completed.includes('Done Quest'));
+	assert.ok(completed.includes('done-1'));
+	assert.ok(completed.includes('Account: main'));
 	assert.ok(completed.includes('VERIFIED'));
 	assert.ok(completed.includes('14:35:20'));
 
 	const pending = fieldValue(json, 'Pending Quests');
 	assert.ok(pending.includes('WAITING #1'));
 	assert.ok(pending.includes('Waiting Quest'));
+	assert.ok(pending.includes('wait-1'));
 
 	const failed = fieldValue(json, 'Failed Quests');
 	assert.ok(failed.includes('Broken Quest'));
+	assert.ok(failed.includes('fail-1'));
 	assert.ok(failed.includes('AUTH_REJECTED'));
 	assert.ok(failed.includes('attempts: 3'));
 	assert.ok(failed.includes('Retry: no'));
@@ -367,6 +374,95 @@ test('the quest panel shows READ-ONLY MODE when automation is disabled', () => {
 
 	assert.ok(text.includes('READ-ONLY MODE'));
 	assert.ok(text.includes('QUEST_AUTOMATION=false'));
+});
+
+test('dashboard entries rebuild from stored rows without false completion', () => {
+	const names = new Map([
+		['done-1', 'Done Quest'],
+		['fail-1', 'Broken Quest'],
+		['manual-1', 'Console Quest'],
+	]);
+	const entries = queueEntriesFromResults(
+		[
+			{
+				quest_id: 'done-1',
+				status: 'completed',
+				value: 100,
+				target: 100,
+				support_status: 'supported',
+				last_result: 'completed_verified',
+				last_error: null,
+				retry_count: 0,
+				account_label: 'main',
+				enrolled_at: '2026-12-12T10:00:00.000Z',
+				completed_at: '2026-12-12T10:05:00.000Z',
+				last_attempt_at: '2026-12-12T10:05:00.000Z',
+				updated_at: '2026-12-12T10:05:00.000Z',
+			},
+			{
+				quest_id: 'fail-1',
+				status: 'failed',
+				value: 10,
+				target: 100,
+				support_status: 'supported',
+				last_result: 'failed',
+				last_error: '401: Unauthorized',
+				retry_count: 2,
+				account_label: 'main',
+				enrolled_at: null,
+				completed_at: null,
+				last_attempt_at: '2026-12-12T11:00:00.000Z',
+				updated_at: '2026-12-12T11:00:00.000Z',
+			},
+			{
+				quest_id: 'manual-1',
+				status: 'manual_action_required',
+				value: 0,
+				target: 900,
+				support_status: 'manual_action_required',
+				last_result: 'manual_action_required',
+				last_error: null,
+				retry_count: 0,
+				account_label: null,
+				enrolled_at: null,
+				completed_at: null,
+				last_attempt_at: null,
+				updated_at: '2026-12-12T11:30:00.000Z',
+			},
+			{
+				quest_id: 'tracked-1',
+				status: 'in-progress',
+				value: 50,
+				target: 100,
+				support_status: 'supported',
+				last_result: null,
+				last_error: null,
+				retry_count: 0,
+				account_label: 'main',
+				enrolled_at: null,
+				completed_at: null,
+				last_attempt_at: null,
+				updated_at: '2026-12-12T11:45:00.000Z',
+			},
+		],
+		names,
+	);
+
+	assert.equal(entries[0]?.state, 'done');
+	assert.equal(entries[0]?.name, 'Done Quest');
+	assert.equal(entries[0]?.completedAt, '2026-12-12T10:05:00.000Z');
+	assert.equal(entries[1]?.state, 'failed');
+	assert.equal(entries[1]?.attempts, 3);
+	assert.equal(entries[2]?.state, 'skipped');
+	assert.equal(entries[2]?.supportStatus, 'manual_action_required');
+	// Tracked but unverified progress is queued, never completed.
+	assert.equal(entries[3]?.state, 'queued');
+
+	const json = questQueueEmbed(entries, ['main'], 1, 4).toJSON();
+	assert.ok(fieldValue(json, 'Completed Quests').includes('Done Quest'));
+	assert.ok(
+		!fieldValue(json, 'Completed Quests').includes('tracked-1'),
+	);
 });
 
 test('the results embed summarises stored attempts without claiming rewards', () => {

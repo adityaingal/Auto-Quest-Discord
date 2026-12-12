@@ -13,7 +13,7 @@ import { AccountScope } from '../services/scope';
 import { Logger } from '../utils/logger';
 import { toUserMessage } from '../utils/errors';
 import { buildQuestPages, buildQuestSelect, buildPagingRow, buildAnnouncementRow } from '../ui/components';
-import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, queueCompletedPages, questResultsEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
+import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, queueCompletedPages, queueEntriesFromResults, questResultsEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
 import { isAdmin } from './admin';
 import { NotFoundError } from '../utils/errors';
 import {
@@ -1328,14 +1328,44 @@ export class InteractionRouter {
 		if (!interaction.isMessageComponent()) return;
 
 		const messageId = interaction.message?.id;
-		const state = messageId ? this.queuePanels.get(messageId) : undefined;
+		let state = messageId ? this.queuePanels.get(messageId) : undefined;
+
+		// Restart recovery: the in-memory panel is gone, but the persisted
+		// attempt records in SQLite can rebuild the dashboard. Only the
+		// verified stored result becomes a completed quest.
 		if (!state) {
-			await interaction.reply({
-				content:
-					'This live panel is no longer available (the bot may have restarted). Use View Results on the quest panel for the stored outcomes.',
-				flags: MessageFlags.Ephemeral,
-			});
-			return;
+			const scope = services.scopeFor(interaction.user.id);
+			const rows = services.progressService.list(scope.userId);
+			if (rows.length === 0) {
+				await interaction.reply({
+					content:
+						'This live panel is no longer available (the bot may have restarted) and no stored results were found. Use View Results on the quest panel.',
+					flags: MessageFlags.Ephemeral,
+				});
+				return;
+			}
+
+			const names = new Map<string, string>();
+			try {
+				const listed = await services.questService.list(scope);
+				for (const quest of listed.quests) names.set(quest.id, quest.name);
+			} catch {
+				// Ids are shown when the live list is unavailable.
+			}
+
+			const entries = queueEntriesFromResults(rows, names);
+			state = {
+				entries,
+				accounts: [
+					...new Set(
+						entries
+							.map((entry) => entry.account)
+							.filter((account) => account !== 'account'),
+					),
+				],
+				page: 0,
+			};
+			if (messageId) this.queuePanels.set(messageId, state);
 		}
 
 		const pages = queueCompletedPages(state.entries);
