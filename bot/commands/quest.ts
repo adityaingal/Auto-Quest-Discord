@@ -54,6 +54,7 @@ export const questCommand = group(
 			build: accountOption,
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const account = services.autoService.resolveAccount(
 					scope,
 					interaction.options.getString('account'),
@@ -65,7 +66,7 @@ export const questCommand = group(
 				const pages = buildQuestPages(result.quests);
 				const page = 0;
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						questListEmbed(result.quests, result.source, result.live),
 					],
@@ -73,7 +74,6 @@ export const questCommand = group(
 						buildQuestSelect(pages[page], page),
 						buildPagingRow(page, pages.length),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -86,6 +86,7 @@ export const questCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const account = services.autoService.resolveAccount(
 					scope,
@@ -97,10 +98,9 @@ export const questCommand = group(
 					account,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [questDetailEmbed(quest)],
 					components: [buildQuestActions(quest.id)],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -110,13 +110,13 @@ export const questCommand = group(
 			build: questOption,
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const quest = await services.questService.get(questId, scope);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [questDetailEmbed(quest)],
 					components: [buildStartConfirmRow(quest.id)],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -159,6 +159,7 @@ export const questCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const account = services.autoService.resolveAccount(
 					scope,
@@ -170,9 +171,8 @@ export const questCommand = group(
 					account,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [questDetailEmbed(quest)],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -182,12 +182,12 @@ export const questCommand = group(
 				'Show your saved accounts (sessions) - no token is revealed.',
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
 				if (!services.autoService.enabled(scope)) {
-					await interaction.reply({
+					await interaction.editReply({
 					content:
 						'You have no account yet. Add your own token with `/token add` (type **user**).',
-						flags: MessageFlags.Ephemeral,
 					});
 					return;
 				}
@@ -210,7 +210,7 @@ export const questCommand = group(
 					} quests available`;
 				});
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						infoEmbed(
 							'USER SESSIONS',
@@ -237,7 +237,6 @@ export const questCommand = group(
 							],
 						),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -290,16 +289,16 @@ export const questCommand = group(
 			description: 'Refresh the quest information the bot knows about.',
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const result = await services.questService.refresh(scope);
 
 				for (const quest of result.quests.slice(0, 50)) {
 					services.questService.recordProgress(scope.userId, quest);
 				}
 
-				await interaction.reply({
+				await interaction.editReply({
 					content:
 						`Refreshed **${result.quests.length}** quests from the **${result.source}** source.`,
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -356,6 +355,7 @@ export const questCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const account = interaction.options.getString('account');
 				const category = interaction.options.getString('category');
 				const selected = services.autoService.resolveAccount(
@@ -377,9 +377,8 @@ export const questCommand = group(
 					filter,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					...payload,
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -503,6 +502,7 @@ export const questCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const category = interaction.options.getString('category');
 
@@ -520,9 +520,8 @@ export const questCommand = group(
 					filter,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					...payload,
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -539,6 +538,7 @@ export const questCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const query = interaction.options
 					.getString('name', true)
 					.trim()
@@ -553,14 +553,13 @@ export const questCommand = group(
 				);
 
 				if (matches.length === 0) {
-					await interaction.reply({
+					await interaction.editReply({
 						embeds: [
 							infoEmbed(
 								'NO MATCH',
 								`No quest matches "${query}". Try another spelling or wait for the next batch of quests.`,
 							),
 						],
-						flags: MessageFlags.Ephemeral,
 					});
 					return;
 				}
@@ -577,7 +576,7 @@ export const questCommand = group(
 					0,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						payload.embeds[0],
 						infoEmbed(
@@ -586,7 +585,6 @@ export const questCommand = group(
 						),
 					],
 					components: payload.components,
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -595,6 +593,7 @@ export const questCommand = group(
 			description: 'Show the available quests grouped by platform.',
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const { quests } = await services.questService.list(scope);
 
 				const byPlatform = new Map<number, number>();
@@ -630,7 +629,7 @@ export const questCommand = group(
 					),
 				];
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						infoEmbed('QUEST CATEGORIES', lines, [
 							{
@@ -644,7 +643,6 @@ export const questCommand = group(
 							},
 						]),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},

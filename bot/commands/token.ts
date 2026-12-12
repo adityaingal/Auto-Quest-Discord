@@ -40,6 +40,7 @@ const base = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, userId } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
 				// Joining the required server is compulsory before any token
 				// can be registered, including in guild channels.
@@ -47,9 +48,8 @@ const base = group(
 					userId,
 				);
 				if (!membership.allowed) {
-					await interaction.reply({
+					await interaction.editReply({
 						...services.membershipService.denial(),
-						flags: MessageFlags.Ephemeral,
 					});
 					return;
 				}
@@ -81,7 +81,7 @@ const base = group(
 					ownerUserId,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						successEmbed(
 							`Registered the **${record.type}** token \`${record.label}\` for ${record.botUsername ?? record.accountUsername ?? 'unknown'}.\n` +
@@ -91,7 +91,6 @@ const base = group(
 									: 'Owner/operator token.'),
 						),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},

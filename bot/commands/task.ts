@@ -81,6 +81,7 @@ export const taskCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const task = interaction.options.getString('task', true);
 				const { quests } = await services.questService.list(scope);
 
@@ -94,7 +95,7 @@ export const taskCommand = group(
 					.map((entry) => `${entry.target}s`)
 					.join(', ');
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						infoEmbed(
 							`TASK: ${task}`,
@@ -118,7 +119,6 @@ export const taskCommand = group(
 							],
 						),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -167,6 +167,7 @@ export const taskCommand = group(
 			},
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 
 				try {
@@ -176,7 +177,7 @@ export const taskCommand = group(
 					);
 
 					if (!quest.live) {
-						await interaction.reply({
+						await interaction.editReply({
 							embeds: [
 								infoEmbed(
 									'VERIFICATION UNAVAILABLE',
@@ -191,12 +192,11 @@ export const taskCommand = group(
 									],
 								),
 							],
-							flags: MessageFlags.Ephemeral,
 						});
 						return;
 					}
 
-					await interaction.reply({
+					await interaction.editReply({
 						embeds: [
 							infoEmbed('VERIFIED', 'Live API response received.', [
 								{
@@ -215,14 +215,12 @@ export const taskCommand = group(
 								},
 							]),
 						],
-						flags: MessageFlags.Ephemeral,
 					});
 				} catch (error) {
-					await interaction.reply({
+					await interaction.editReply({
 						content: `Verification failed: ${
 							(error as Error).message
 						}`,
-						flags: MessageFlags.Ephemeral,
 					});
 				}
 			},

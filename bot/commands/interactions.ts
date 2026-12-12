@@ -131,16 +131,27 @@ export class InteractionRouter {
 		interaction: Interaction,
 		message: string,
 	): Promise<void> {
-		const flags = InteractionType.MessageComponent ===
-			interaction.type
-			? MessageFlags.Ephemeral
-			: undefined;
+		if (!interaction.isRepliable()) return;
 
-		if (interaction.isRepliable()) {
+		try {
+			// A handler that already deferred, replied or updated cannot be
+			// answered with reply() again - use editReply there instead. An
+			// expired interaction (10062) is simply dropped.
+			if (interaction.deferred || interaction.replied) {
+				await interaction.editReply({ content: message });
+				return;
+			}
+
 			await interaction.reply({
 				content: message,
-				flags,
+				flags:
+					interaction.type === InteractionType.MessageComponent ||
+					interaction.type === InteractionType.ModalSubmit
+						? MessageFlags.Ephemeral
+						: undefined,
 			});
+		} catch {
+			// Interaction already acknowledged elsewhere or expired.
 		}
 	}
 

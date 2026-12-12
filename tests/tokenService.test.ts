@@ -227,11 +227,16 @@ test('/token add is available to every user', async () => {
 test('/token add checks membership first and stores nothing for non-members', async () => {
 	const { tokenCommand } = await import('../bot/commands/token');
 	const replies: Record<string, unknown>[] = [];
+	const events: string[] = [];
+	let deferFlags: unknown;
 	let addCalls = 0;
 
 	const services = {
 		membershipService: {
-			verify: async () => ({ allowed: false, status: 'not-member' }),
+			verify: async () => {
+				events.push('verify');
+				return { allowed: false, status: 'not-member' };
+			},
 			denial: () => ({ embeds: [], components: [] }),
 		},
 		tokenService: {
@@ -254,7 +259,16 @@ test('/token add checks membership first and stores nothing for non-members', as
 			getSubcommand: () => 'add',
 			getString: (name: string) => values[name] ?? null,
 		},
+		deferReply: async (payload: Record<string, unknown>) => {
+			events.push('defer');
+			deferFlags = payload.flags;
+		},
+		editReply: async (payload: Record<string, unknown>) => {
+			events.push('editReply');
+			replies.push(payload);
+		},
 		reply: async (payload: Record<string, unknown>) => {
+			events.push('reply');
 			replies.push(payload);
 		},
 		isRepliable: () => true,
@@ -269,6 +283,9 @@ test('/token add checks membership first and stores nothing for non-members', as
 	} as never);
 
 	assert.equal(addCalls, 0);
+	// The interaction is acknowledged (deferred) BEFORE the slow membership
+	// check, so it cannot expire with Discord error 10062.
+	assert.deepEqual(events, ['defer', 'verify', 'editReply']);
+	assert.equal(deferFlags, MessageFlags.Ephemeral);
 	assert.equal(replies.length, 1);
-	assert.equal(replies[0].flags, MessageFlags.Ephemeral);
 });

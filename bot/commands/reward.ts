@@ -52,11 +52,12 @@ export const rewardCommand = group(
 			build: questOption,
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const quest = await services.questService.get(questId, scope);
 				const status = services.rewardService.buildStatus(quest);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						infoEmbed(
 							`REWARD: ${status.rewardName ?? 'unknown'}`,
@@ -92,7 +93,6 @@ export const rewardCommand = group(
 							],
 						),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -102,6 +102,7 @@ export const rewardCommand = group(
 			build: questOption,
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const quest = await services.questService.get(questId, scope);
 				const status = await services.rewardService.status(
@@ -110,7 +111,7 @@ export const rewardCommand = group(
 					quest,
 				);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						infoEmbed('REWARD STATUS', quest.name, [
 							{
@@ -129,7 +130,6 @@ export const rewardCommand = group(
 							},
 						]),
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -139,13 +139,14 @@ export const rewardCommand = group(
 			build: questOption,
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 				const quest = await services.questService.get(questId, scope);
 				const status = services.rewardService.buildStatus(quest);
 
 				services.rewardService.requireClaimable(status);
 
-				await interaction.reply({
+				await interaction.editReply({
 					embeds: [
 						infoEmbed(
 							'CLAIM REWARD',
@@ -179,7 +180,6 @@ export const rewardCommand = group(
 							],
 						},
 					],
-					flags: MessageFlags.Ephemeral,
 				});
 			},
 		},
@@ -189,6 +189,7 @@ export const rewardCommand = group(
 			build: questOption,
 			run: async (context: CommandContext) => {
 				const { interaction, services, scope } = context;
+				await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 				const questId = interaction.options.getString('quest', true);
 
 				try {
@@ -197,7 +198,7 @@ export const rewardCommand = group(
 						scope.userId,
 					);
 
-					await interaction.reply({
+					await interaction.editReply({
 						embeds: [
 							infoEmbed('REWARD CODE', 'Retrieved from Discord.', [
 								{
@@ -210,14 +211,12 @@ export const rewardCommand = group(
 								},
 							]),
 						],
-						flags: MessageFlags.Ephemeral,
 					});
 				} catch (error) {
-					await interaction.reply({
+					await interaction.editReply({
 						content: `Could not retrieve a reward code: ${
 							(error as Error).message
 						}`,
-						flags: MessageFlags.Ephemeral,
 					});
 				}
 			},

@@ -222,10 +222,22 @@ async function main(): Promise<void> {
 				const message = toUserMessage(error);
 
 				if (interaction.isRepliable()) {
-					await interaction.reply({
-						content: message,
-						flags: MessageFlags.Ephemeral,
-					});
+					try {
+						// Handlers that deferred (slow Discord API calls) must
+						// be answered with editReply - reply() would throw
+						// "already acknowledged". If the interaction already
+						// expired (10062), there is nobody left to answer.
+						if (interaction.deferred || interaction.replied) {
+							await interaction.editReply({ content: message });
+						} else {
+							await interaction.reply({
+								content: message,
+								flags: MessageFlags.Ephemeral,
+							});
+						}
+					} catch {
+						// Interaction expired before we could answer.
+					}
 				}
 			}
 		});
