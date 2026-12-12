@@ -386,6 +386,7 @@ export function questPanelEmbed(
 	quest: QuestView,
 	accountLabel?: string | null,
 	filter?: 'all' | 'videos' | 'games' | 'manual',
+	automationEnabled = true,
 ): EmbedBuilder {
 	const reward = quest.rewards[0] ?? null;
 	const rewardText = reward
@@ -449,6 +450,16 @@ export function questPanelEmbed(
 				value: supportFieldValue(quest),
 				inline: false,
 			},
+			...(automationEnabled
+				? []
+				: [
+						{
+							name: 'Mode',
+							value:
+								'READ-ONLY MODE - quest automation is disabled (QUEST_AUTOMATION=false). Tracking, manual guidance and results remain available; nothing is auto-completed.',
+							inline: false,
+						},
+				  ]),
 			...(attemptText
 				? [
 						{
@@ -577,17 +588,105 @@ export type QueueEntry = {
 	value: number;
 	target: number;
 	state: 'queued' | 'running' | 'done' | 'failed' | 'skipped';
+	questId?: string;
+	startedAt?: string | null;
+	completedAt?: string | null;
+	supportStatus?: string | null;
+	errorCategory?: string | null;
+	attempts?: number;
+	errorMessage?: string | null;
 };
 
+/** Completed-quest boxes per live-panel page. */
+export const QUEUE_COMPLETED_PER_PAGE = 3;
+
+export function queueCompletedPages(entries: QueueEntry[]): number {
+	const done = entries.filter((entry) => entry.state === 'done').length;
+	return Math.max(1, Math.ceil(done / QUEUE_COMPLETED_PER_PAGE));
+}
+
+function queuePercent(entry: QueueEntry): number {
+	if (entry.target <= 0) return 0;
+	return Math.min(100, Math.round((entry.value / entry.target) * 100));
+}
+
+function queueClock(iso: string | null | undefined): string {
+	if (!iso) return '-';
+	const date = new Date(iso);
+	return Number.isNaN(date.getTime()) ? '-' : date.toUTCString().slice(17, 25);
+}
+
+function queueErrorCategory(entry: QueueEntry): string {
+	if (entry.errorCategory) return entry.errorCategory;
+	const text = entry.errorMessage ?? '';
+	if (/\b401\b|\b403\b/.test(text)) return 'AUTH_REJECTED';
+	if (/\b429\b|rate limit/i.test(text)) return 'RATE_LIMITED';
+	if (/timeout|timed out|network|fetch failed/i.test(text)) return 'NETWORK';
+	if (/expired/i.test(text)) return 'EXPIRED';
+	return 'FAILED';
+}
+
+function queueSupportLabel(entry: QueueEntry): string {
+	if (
+		entry.supportStatus === 'manual_action_required' ||
+		entry.supportStatus === 'unsupported'
+	) {
+		return 'MANUAL REQUIRED';
+	}
+	return 'Supported';
+}
+
+function currentQuestBox(entry: QueueEntry): string {
+	const status =
+		entry.state === 'running' ? 'PROCESSING' : 'WAITING';
+	const icon = entry.state === 'running' ? '🔵' : '🟡';
+	const progress =
+		entry.target > 0
+			? `${queuePercent(entry)}% (${entry.value}s/${entry.target}s)`
+			: '-';
+	const name = entry.name.slice(0, 60);
+	const idPart = entry.questId ? ` (${entry.questId})` : '';
+	return [
+		'```text',
+		'╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮',
+		'│       CURRENT QUEST      │',
+		'├━━━━━━━━━━━━━━━━━━━━━━━━━━┤',
+		`│ Quest: ${name}${idPart}`,
+		`│ Account: ${entry.account}`,
+		`│ Status: ${icon} ${status}`,
+		`│ Progress: ${progress}`,
+		`│ Started: ${queueClock(entry.startedAt)}`,
+		`│ Type: ${queueSupportLabel(entry)} (${entry.taskType ?? 'unknown'})`,
+		'╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯',
+		'```',
+	].join('\n');
+}
+
+function completedQuestBox(entry: QueueEntry): string {
+	const name = entry.name.slice(0, 60);
+	const idPart = entry.questId ? ` (${entry.questId})` : '';
+	return [
+		'╭─ 🟢 QUEST COMPLETED ─╮',
+		`│ ${name}${idPart}`,
+		'│ Status: VERIFIED · Progress: 100%',
+		`│ Completed: ${queueClock(entry.completedAt)}`,
+		'╰──────────────╯',
+	].join('\n');
+}
+
 /**
- * Live queue view for the Complete All button: one line per quest with a
- * progress bar and the state of the item.
+ * Live queue dashboard: current-quest box, completed boxes (newest first,
+ * paginated), pending and failed sections, and a queue overview. Only
+ * entries in state `done` are ever shown as completed - the caller sets
+ * that state only after Discord-verified completion. Display is capped
+ * per section so Discord embed limits always hold.
  */
 export function questQueueEmbed(
 	entries: QueueEntry[],
 	accounts: string | string[] | null,
 	done = 0,
 	total = 0,
+	page = 0,
 ): EmbedBuilder {
 	const names = accounts
 		? Array.isArray(accounts)
@@ -595,53 +694,124 @@ export function questQueueEmbed(
 			: [accounts]
 		: [];
 
+	const completedEntries = entries.filter((entry) => entry.state === 'done');
+	const runningEntries = entries.filter((entry) => entry.state === 'running');
+	const queuedEntries = entries.filter((entry) => entry.state === 'queued');
+	const failedEntries = entries.filter((entry) => entry.state === 'failed');
+	const skippedEntries = entries.filter((entry) => entry.state === 'skipped');
+	const manualEntries = entries.filter(
+		(entry) =>
+			entry.supportStatus === 'manual_action_required' ||
+			entry.supportStatus === 'unsupported',
+	);
+	const completedCount = completedEntries.length || done;
+	const totalCount = total || entries.length;
+
 	const embed = new EmbedBuilder()
 		.setColor(COLORS.primary)
-		.setTitle('QUEST QUEUE')
-		.setDescription(
-			names.length === 0
-				? 'Working through the quests.'
-				: names.length === 1
-					? `Working through the quests of **${names[0]}**.`
-					: `Working through the quests of **${names.join(
-							', ',
-						)}** - all accounts started at the same time.`,
-		)
+		.setTitle('QUEST COMPLETION LIVE PANEL')
 		.setTimestamp();
 
+	const accountLine =
+		names.length === 0
+			? 'Working through the quests.'
+			: names.length === 1
+				? `Working through the quests of **${names[0]}**.`
+				: `Working through the quests of **${names.join(
+						', ',
+				  )}** - all accounts started at the same time.`;
+
 	if (entries.length === 0) {
-		embed.setDescription('Nothing to do right now.');
+		embed.setDescription(`${accountLine}\n\nNothing to do right now.`);
+		embed.setFooter({
+			text: 'The rewards still have to be claimed in the Discord client.',
+		});
 		return embed;
 	}
 
-	const icons: Record<QueueEntry['state'], string> = {
-		queued: '⏳',
-		running: '▶️',
-		done: '✅',
-		failed: '❌',
-		skipped: '⏭️',
-	};
-
-	const lines = entries.map((entry, index) => {
-		const percent =
-			entry.target > 0
-				? Math.min(100, Math.round((entry.value / entry.target) * 100))
-				: 0;
-		const remaining = Math.max(0, entry.target - entry.value);
-
-		return `${icons[entry.state]} **${index + 1}. ${entry.name}** (\`${
-			entry.account
-		}\`)\n` +
-			`\`${entry.taskType ?? 'unknown'}\` ${renderProgressBar(percent, 12)} - ${
-				entry.state === 'done'
-					? 'done'
-					: `${formatDuration(remaining)} left`
-			}`;
-	});
+	const current = runningEntries[0] ?? queuedEntries[0] ?? null;
+	embed.setDescription(
+		[
+			accountLine,
+			'',
+			current
+				? currentQuestBox(current)
+				: 'No quest currently processing.',
+		]
+			.join('\n')
+			.slice(0, 4096),
+	);
 
 	embed.addFields({
-		name: `Quests (${done}/${total} done)`,
-		value: lines.join('\n').slice(0, 1024),
+		name: 'Queue Overview',
+		value:
+			`Total: ${totalCount} · Completed: ${completedCount} · ` +
+			`Processing: ${runningEntries.length} · Pending: ${queuedEntries.length} · ` +
+			`Failed: ${failedEntries.length} · Skipped: ${skippedEntries.length} · ` +
+			`Manual Required: ${manualEntries.length}`,
+	});
+
+	// Completed: newest first (by completion time), paginated three per page.
+	const newestFirst = [...completedEntries].sort((a, b) => {
+		const bt = b.completedAt ? new Date(b.completedAt).getTime() : 0;
+		const at = a.completedAt ? new Date(a.completedAt).getTime() : 0;
+		return bt - at;
+	});
+	const pages = queueCompletedPages(entries);
+	const safePage = Math.min(Math.max(page, 0), pages - 1);
+	const completedPage = newestFirst.slice(
+		safePage * QUEUE_COMPLETED_PER_PAGE,
+		(safePage + 1) * QUEUE_COMPLETED_PER_PAGE,
+	);
+	embed.addFields({
+		name: `Completed Quests (${completedEntries.length})`,
+		value:
+			completedPage.length > 0
+				? completedPage.map(completedQuestBox).join('\n')
+				: 'No quests completed yet.',
+	});
+
+	// Pending: queue order, first five waiting quests.
+	embed.addFields({
+		name: `Pending Quests (${queuedEntries.length})`,
+		value:
+			queuedEntries.length > 0
+				? queuedEntries
+						.slice(0, 5)
+						.map(
+							(entry, index) =>
+								`🟡 WAITING #${index + 1} — **${entry.name.slice(0, 60)}** (\`${entry.account}\`)`,
+						)
+						.join('\n') +
+					  (queuedEntries.length > 5
+						? `\n… and ${queuedEntries.length - 5} more waiting`
+						: '')
+				: 'No quests waiting.',
+	});
+
+	// Failed: first five, with category/attempts/safe error/retry eligibility.
+	embed.addFields({
+		name: `Failed Quests (${failedEntries.length})`,
+		value:
+			failedEntries.length > 0
+				? failedEntries
+						.slice(0, 5)
+						.map((entry) => {
+							const category = queueErrorCategory(entry);
+							const retry =
+								category === 'AUTH_REJECTED'
+									? 'Retry: no (fix login first)'
+									: 'Retry: eligible';
+							const error = entry.errorMessage
+								? ` · ${entry.errorMessage.slice(0, 120)}`
+								: '';
+							return `🔴 **${entry.name.slice(0, 60)}** — ${category} · attempts: ${entry.attempts ?? 1}${error} · ${retry}`;
+						})
+						.join('\n') +
+					  (failedEntries.length > 5
+						? `\n… and ${failedEntries.length - 5} more failed`
+						: '')
+				: 'No failures.',
 	});
 
 	embed.setFooter({

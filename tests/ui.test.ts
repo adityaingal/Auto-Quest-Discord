@@ -11,7 +11,10 @@ import {
 	errorEmbed,
 	questDetailEmbed,
 	questListEmbed,
+	questPanelEmbed,
+	questQueueEmbed,
 	questResultsEmbed,
+	type QueueEntry,
 } from '../bot/ui/embeds';
 import {
 	buildOwnerPanel,
@@ -192,6 +195,178 @@ test('the legacy quest dropdown falls back to a disabled placeholder', () => {
 	assert.equal(menu.disabled, true);
 	assert.equal(menu.options.length, 1);
 	assert.equal(menu.options[0].value, '__none__');
+});
+
+function queueEntry(overrides: Partial<QueueEntry>): QueueEntry {
+	return {
+		name: 'Quest',
+		account: 'main',
+		taskType: 'WATCH_VIDEO',
+		value: 0,
+		target: 100,
+		state: 'queued',
+		questId: 'q1',
+		supportStatus: 'supported',
+		startedAt: null,
+		completedAt: null,
+		attempts: 1,
+		errorMessage: null,
+		...overrides,
+	};
+}
+
+function fieldValue(json: {
+	fields?: { name: string; value: string }[];
+}, name: string): string {
+	return (
+		json.fields?.find((field) => field.name.startsWith(name))?.value ?? ''
+	);
+}
+
+test('the live queue panel shows current, completed, pending and failed quests', () => {
+	const entries = [
+		queueEntry({
+			name: 'Running Quest',
+			questId: 'run-1',
+			state: 'running',
+			value: 45,
+			startedAt: '2026-12-12T14:32:10.000Z',
+		}),
+		queueEntry({
+			name: 'Done Quest',
+			questId: 'done-1',
+			state: 'done',
+			value: 100,
+			completedAt: '2026-12-12T14:35:20.000Z',
+		}),
+		queueEntry({ name: 'Waiting Quest', questId: 'wait-1' }),
+		queueEntry({
+			name: 'Broken Quest',
+			questId: 'fail-1',
+			state: 'failed',
+			errorMessage: '401: Unauthorized',
+			attempts: 3,
+		}),
+	];
+
+	const json = questQueueEmbed(entries, ['main'], 1, 4).toJSON();
+	const description = json.description ?? '';
+
+	assert.ok(description.includes('CURRENT QUEST'));
+	assert.ok(description.includes('Running Quest'));
+	assert.ok(description.includes('run-1'));
+	assert.ok(description.includes('PROCESSING'));
+	assert.ok(description.includes('45%'));
+	assert.ok(description.includes('14:32:10'));
+	assert.ok(description.includes('Supported'));
+
+	const overview = fieldValue(json, 'Queue Overview');
+	assert.ok(overview.includes('Total: 4'));
+	assert.ok(overview.includes('Completed: 1'));
+	assert.ok(overview.includes('Pending: 1'));
+	assert.ok(overview.includes('Failed: 1'));
+
+	const completed = fieldValue(json, 'Completed Quests');
+	assert.ok(completed.includes('QUEST COMPLETED'));
+	assert.ok(completed.includes('Done Quest'));
+	assert.ok(completed.includes('VERIFIED'));
+	assert.ok(completed.includes('14:35:20'));
+
+	const pending = fieldValue(json, 'Pending Quests');
+	assert.ok(pending.includes('WAITING #1'));
+	assert.ok(pending.includes('Waiting Quest'));
+
+	const failed = fieldValue(json, 'Failed Quests');
+	assert.ok(failed.includes('Broken Quest'));
+	assert.ok(failed.includes('AUTH_REJECTED'));
+	assert.ok(failed.includes('attempts: 3'));
+	assert.ok(failed.includes('Retry: no'));
+});
+
+test('completed quests are newest first and paginated three per page', () => {
+	const entries = [1, 2, 3, 4].map((index) =>
+		queueEntry({
+			name: `Done ${index}`,
+			questId: `done-${index}`,
+			state: 'done',
+			value: 100,
+			completedAt: `2026-12-12T1${index}:00:00.000Z`,
+		}),
+	);
+
+	const page0 = fieldValue(
+		questQueueEmbed(entries, ['main'], 4, 4, 0).toJSON(),
+		'Completed Quests',
+	);
+	assert.ok(page0.includes('Done 4'));
+	assert.ok(page0.includes('Done 3'));
+	assert.ok(!page0.includes('Done 1'));
+	assert.ok(page0.indexOf('Done 4') < page0.indexOf('Done 3'));
+
+	const page1 = fieldValue(
+		questQueueEmbed(entries, ['main'], 4, 4, 1).toJSON(),
+		'Completed Quests',
+	);
+	assert.ok(page1.includes('Done 1'));
+	assert.ok(!page1.includes('Done 4'));
+});
+
+test('a running quest at 100% is never shown as completed', () => {
+	const entries = [
+		queueEntry({
+			name: 'Almost Quest',
+			questId: 'almost-1',
+			state: 'running',
+			value: 100,
+			target: 100,
+		}),
+	];
+
+	const json = questQueueEmbed(entries, ['main'], 0, 1).toJSON();
+	assert.ok((json.description ?? '').includes('PROCESSING'));
+	assert.ok(
+		fieldValue(json, 'Completed Quests').includes(
+			'No quests completed yet',
+		),
+	);
+	assert.ok(
+		!fieldValue(json, 'Completed Quests').includes('Almost Quest'),
+	);
+});
+
+test('the live queue panel respects Discord embed limits with many quests', () => {
+	const entries = Array.from({ length: 40 }, (_, index) =>
+		queueEntry({
+			name: `Quest ${index} ${'x'.repeat(80)}`,
+			questId: `q-${index}`,
+			state: index % 3 === 0 ? 'failed' : index % 3 === 1 ? 'done' : 'queued',
+			value: 100,
+			completedAt:
+				index % 3 === 1 ? '2026-12-12T12:00:00.000Z' : null,
+			errorMessage:
+				index % 3 === 0 ? '401: Unauthorized' : null,
+		}),
+	);
+
+	const json = questQueueEmbed(entries, ['main'], 13, 40, 0).toJSON();
+	assert.ok((json.fields?.length ?? 0) <= 25);
+	assert.ok((json.description?.length ?? 0) <= 4096);
+	for (const field of json.fields ?? []) {
+		assert.ok(field.value.length <= 1024, field.name);
+		assert.ok(field.name.length <= 256, field.name);
+	}
+});
+
+test('the quest panel shows READ-ONLY MODE when automation is disabled', () => {
+	const quest = {
+		...questStub(),
+		supportStatus: 'supported' as const,
+	};
+	const json = questPanelEmbed(quest, 'main', 'all', false).toJSON();
+	const text = JSON.stringify(json);
+
+	assert.ok(text.includes('READ-ONLY MODE'));
+	assert.ok(text.includes('QUEST_AUTOMATION=false'));
 });
 
 test('the results embed summarises stored attempts without claiming rewards', () => {

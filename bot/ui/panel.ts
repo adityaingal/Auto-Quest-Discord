@@ -746,6 +746,42 @@ export function automationRow(
 	);
 }
 /**
+ * Navigation row of the live queue panel: Stop Queue plus Previous/Next
+ * over the completed-quest pages. The page travels in the custom id; the
+ * entries themselves are held by the interaction router while the queue
+ * message is live (and reconstructed from stored results afterwards via
+ * View Results).
+ */
+export function queueNavRow(
+	page: number,
+	totalPages: number,
+): ActionRowBuilder<ButtonBuilder> {
+	const safeTotal = Math.max(1, totalPages);
+	const safePage = Math.min(Math.max(page, 0), safeTotal - 1);
+	return new ActionRowBuilder<ButtonBuilder>().addComponents(
+		new ButtonBuilder()
+			.setCustomId('quest:queue_stop')
+			.setLabel('Stop Queue')
+			.setStyle(ButtonStyle.Danger),
+		new ButtonBuilder()
+			.setCustomId(`quest:queue_prev:${safePage}`)
+			.setLabel('Previous')
+			.setStyle(ButtonStyle.Secondary)
+			.setDisabled(safePage <= 0),
+		new ButtonBuilder()
+			.setCustomId('quest:queue_pageinfo')
+			.setLabel(`Completed ${safePage + 1}/${safeTotal}`)
+			.setStyle(ButtonStyle.Primary)
+			.setDisabled(true),
+		new ButtonBuilder()
+			.setCustomId(`quest:queue_next:${safePage}`)
+			.setLabel('Next')
+			.setStyle(ButtonStyle.Secondary)
+			.setDisabled(safePage >= safeTotal - 1),
+	);
+}
+
+/**
  * Assembles the complete panel: the embed, the filter buttons, the select
  * menu and the action buttons.
  */
@@ -771,7 +807,7 @@ export function buildQuestPanel(
 	);
 
 	return {
-		embeds: [questPanelEmbed(quest, accountLabel, filter)],
+		embeds: [questPanelEmbed(quest, accountLabel, filter, automationEnabled)],
 		components: [
 			actionButtons(quest, account, filter, automationEnabled),
 			filterButtons(filter, account),

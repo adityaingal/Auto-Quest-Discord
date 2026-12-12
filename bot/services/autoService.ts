@@ -227,6 +227,7 @@ export type AutoRunSummary = {
 		progress: number;
 		target: number;
 		error?: string | null;
+		attempts?: number;
 	}[];
 	accounts: string[];
 };
@@ -1588,6 +1589,7 @@ export class AutoService {
 						progress: result.progress,
 						target: result.target,
 						error: result.error ?? (result.finished ? null : result.message),
+						attempts: result.attempts,
 					};
 				}
 			};

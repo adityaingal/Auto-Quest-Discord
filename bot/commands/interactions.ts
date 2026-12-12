@@ -13,7 +13,7 @@ import { AccountScope } from '../services/scope';
 import { Logger } from '../utils/logger';
 import { toUserMessage } from '../utils/errors';
 import { buildQuestPages, buildQuestSelect, buildPagingRow, buildAnnouncementRow } from '../ui/components';
-import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, questResultsEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
+import { errorEmbed, infoEmbed, questDetailEmbed, questListEmbed, questQueueEmbed, queueCompletedPages, questResultsEmbed, progressEmbed, questAnnouncementEmbed, checkProgressEmbed } from '../ui/embeds';
 import { isAdmin } from './admin';
 import { NotFoundError } from '../utils/errors';
 import {
@@ -36,6 +36,7 @@ import {
 	ownerCommandModal,
 	OWNER_COMMANDS,
 	OWNER_COMMAND_IDS,
+	queueNavRow,
 	type QuestFilter,
 } from '../ui/panel';
 import type { QueueEntry } from '../ui/embeds';
@@ -53,6 +54,16 @@ type Handler = (
  */
 export class InteractionRouter {
 	private readonly handlers = new Map<string, Handler>();
+	/**
+	 * Live queue panels by message id, for Previous/Next paging while (and
+	 * shortly after) a queue runs. In-memory only: after a restart the
+	 * buttons answer with an expiry note and View Results (SQLite-backed)
+	 * remains available.
+	 */
+	private readonly queuePanels = new Map<
+		string,
+		{ entries: QueueEntry[]; accounts: string[]; page: number }
+	>();
 
 	constructor(private readonly services: Services) {
 		this.register('quest:select', this.handleQuestSelect);
@@ -73,6 +84,13 @@ export class InteractionRouter {
 		this.register('quest:panel_complete_all', this.handleCompleteAll);
 		this.register('quest:panel_retry_failed', this.handleRetryFailed);
 		this.register('quest:panel_results', this.handlePanelResults);
+		this.register('quest:queue_stop', this.handleQueueStop);
+		this.register('quest:queue_prev', (interaction, services) =>
+			this.handleQueuePage(interaction, services, 'prev'),
+		);
+		this.register('quest:queue_next', (interaction, services) =>
+			this.handleQueuePage(interaction, services, 'next'),
+		);
 		this.register('quest:panel_retry', this.handlePanelRetryOne);
 		this.register('quest:panel_filter', this.handlePanelFilter);
 		this.register('quest:check_all', this.handleCheckAll);
@@ -1193,17 +1211,59 @@ export class InteractionRouter {
 			const task = AutoService.taskTypeOf(job.quest);
 			const target = AutoService.targetOf(job.quest);
 			const progressValue = task ? (job.quest.user_status?.progress?.[task]?.value ?? 0) : 0;
-			return { name: job.quest.config.messages.quest_name, account: job.account, taskType: task, value: progressValue, target, state: 'queued' as const, quest: job.quest };
+			return {
+				name: job.quest.config.messages.quest_name,
+				account: job.account,
+				taskType: task,
+				value: progressValue,
+				target,
+				state: 'queued' as const,
+				quest: job.quest,
+				questId: job.quest.id,
+				supportStatus: AutoService.classifySupport(task).status,
+				startedAt: null,
+				completedAt: null,
+				attempts: 0,
+				errorMessage: null,
+			};
 		});
-		await interaction.reply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, 0, entries.length)], flags: MessageFlags.Ephemeral });
+		const panelState: { entries: QueueEntry[]; accounts: string[]; page: number } = {
+			entries,
+			accounts,
+			page: 0,
+		};
+		const publishQueue = () => {
+			const doneCount = entries.filter((e) => e.state === 'done').length;
+			const pages = queueCompletedPages(entries);
+			panelState.page = Math.min(Math.max(0, panelState.page), pages - 1);
+			return {
+				embeds: [questQueueEmbed(entries, accounts, doneCount, entries.length, panelState.page)],
+				components: [queueNavRow(panelState.page, pages)],
+			};
+		};
+		const sent = await interaction.reply({ ...publishQueue(), flags: MessageFlags.Ephemeral });
+		let panelMessageId: string | undefined = (sent as { id?: string } | undefined)?.id;
+		if (!panelMessageId) {
+			try {
+				panelMessageId = (await interaction.fetchReply()).id;
+			} catch {}
+		}
+		if (panelMessageId) {
+			if (this.queuePanels.size >= 20) {
+				const oldest = this.queuePanels.keys().next().value;
+				if (oldest) this.queuePanels.delete(oldest);
+			}
+			this.queuePanels.set(panelMessageId, panelState);
+		}
 		let summary: AutoRunSummary | null = null;
 		let lastEdit = 0;
 		try {
 			summary = await services.autoService.runAll(scope, async (_quest, progress, index) => {
 				const entry = entries[index]; if(!entry) return;
 				entry.taskType = progress.taskType; entry.value = progress.value; entry.target = progress.target; entry.state = progress.state as QueueEntry['state'];
+				if (progress.state === 'running' && !entry.startedAt) entry.startedAt = new Date().toISOString();
 				const now = Date.now(); if(now-lastEdit < 1500) return; lastEdit = now;
-				try { const done = entries.filter((e)=>e.state==='done').length; await interaction.editReply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, done, entries.length)] }); } catch {}
+				try { await interaction.editReply(publishQueue()); } catch {}
 			}, { account: opts.account, plan });
 		} catch (error) { Logger.error('Quest queue failed: ' + (((error as any) && (error as any).message) || String(error))); }
 		for (const result of ((summary && summary.results) || [])) {
@@ -1212,6 +1272,10 @@ export class InteractionRouter {
 			entry.state = result.finished ? 'done' : 'failed';
 			entry.value = result.progress ?? entry.value;
 			entry.target = result.target ?? entry.target;
+			entry.startedAt = entry.startedAt ?? new Date().toISOString();
+			entry.completedAt = result.finished ? new Date().toISOString() : entry.completedAt ?? null;
+			entry.attempts = result.attempts ?? entry.attempts ?? 1;
+			entry.errorMessage = result.finished ? null : (result.error ?? result.message);
 			const support = AutoService.classifySupport(result.taskType);
 			const before = services.repositories.getProgress(scope.userId, result.questId);
 			services.progressService.recordAttempt({
@@ -1232,12 +1296,69 @@ export class InteractionRouter {
 				incrementRetry: !result.finished,
 			});
 		}
-		const done = entries.filter((entry) => entry.state === 'done').length;
-		try { await interaction.editReply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, done, entries.length)] }); } catch {}
+		try { await interaction.editReply(publishQueue()); } catch {}
 		const failedLines = ((summary && summary.results) || []).filter((r)=>!r.finished).slice(0,8).map((r)=>'- ' + r.quest + ': ' + r.message);
 		try {
 			await interaction.followUp({ content: ['**' + opts.title + '**', 'Completed (verified): ' + ((summary&&summary.completed)||0), 'Failed: ' + ((summary&&summary.failed)||0), 'Skipped: ' + ((summary&&summary.skipped)||0), 'Pending: ' + ((summary&&summary.pending)||0), ...(failedLines.length ? ['', '**Details:**', ...failedLines] : []), '', 'Reward claiming is manual in Discord (captcha/client flow).'].join('\n').slice(0,1900), flags: MessageFlags.Ephemeral });
 		} catch {}
+	}
+
+	/** Stop Queue button on the live panel: stops after the current quest. */
+	private async handleQueueStop(
+		interaction: Interaction,
+		services: Services,
+	): Promise<void> {
+		if (!interaction.isMessageComponent()) return;
+		services.autoService.requestStop(
+			services.scopeFor(interaction.user.id),
+		);
+		await interaction.reply({
+			content:
+				'Stop requested - the queue will stop after the current quest. Completed quests stay recorded.',
+			flags: MessageFlags.Ephemeral,
+		});
+	}
+
+	/** Previous/Next over the completed-quest pages of a live panel. */
+	private async handleQueuePage(
+		interaction: Interaction,
+		services: Services,
+		dir: 'prev' | 'next',
+	): Promise<void> {
+		if (!interaction.isMessageComponent()) return;
+
+		const messageId = interaction.message?.id;
+		const state = messageId ? this.queuePanels.get(messageId) : undefined;
+		if (!state) {
+			await interaction.reply({
+				content:
+					'This live panel is no longer available (the bot may have restarted). Use View Results on the quest panel for the stored outcomes.',
+				flags: MessageFlags.Ephemeral,
+			});
+			return;
+		}
+
+		const pages = queueCompletedPages(state.entries);
+		state.page = Math.min(
+			Math.max(0, state.page + (dir === 'next' ? 1 : -1)),
+			pages - 1,
+		);
+		const done = state.entries.filter(
+			(entry) => entry.state === 'done',
+		).length;
+
+		await interaction.update({
+			embeds: [
+				questQueueEmbed(
+					state.entries,
+					state.accounts,
+					done,
+					state.entries.length,
+					state.page,
+				),
+			],
+			components: [queueNavRow(state.page, pages)],
+		});
 	}
 
 	/**
