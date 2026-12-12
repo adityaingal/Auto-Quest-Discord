@@ -28,6 +28,21 @@ export type QuestProgressView = {
 	claimedAt: string | null;
 };
 
+/** The last stored automation attempt for a quest, when one was recorded. */
+export type QuestAttemptView = {
+	lastAttemptAt: string | null;
+	lastError: string | null;
+	retryCount: number;
+	lastResult: string | null;
+	accountLabel: string | null;
+	supportStatus:
+		| 'supported'
+		| 'manual_action_required'
+		| 'unsupported'
+		| null;
+	manualAction: string | null;
+};
+
 export type QuestView = {
 	id: string;
 	name: string;
@@ -53,6 +68,12 @@ export type QuestView = {
 	live: boolean;
 	/** The CDN banner of the quest, when Discord published one. */
 	imageUrl: string | null;
+	/** Automation support classification for this quest task type. */
+	supportStatus?: 'supported' | 'manual_action_required' | 'unsupported';
+	supportReason?: string | null;
+	manualAction?: string | null;
+	/** Last stored automation attempt for this quest, when one exists. */
+	attempt?: QuestAttemptView | null;
 };
 
 export type QuestDetail = QuestView & {

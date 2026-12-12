@@ -1,4 +1,4 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AutoPilot, AutoPilotRunner } from '../bot/services/autoPilot';
 import type { AutoRunSummary } from '../bot/services/autoService';
@@ -11,12 +11,17 @@ function summary(overrides: Partial<AutoRunSummary> = {}): AutoRunSummary {
 		failed: 1,
 		skipped: 0,
 		results: [
-			{ quest: 'Good Quest', account: 'main', message: 'done', finished: true },
+			{ questId: 'q-good', quest: 'Good Quest', account: 'main', message: 'done', finished: true, taskType: 'WATCH_VIDEO', progress: 10, target: 10, error: null },
 			{
+				questId: 'q-bad',
 				quest: 'Bad Quest',
 				account: 'main',
 				message: 'Enrolling failed: 401',
 				finished: false,
+				taskType: 'PLAY_ON_DESKTOP',
+				progress: 0,
+				target: 900,
+				error: 'Enrolling failed: 401',
 			},
 		],
 		accounts: ['main'],
@@ -229,7 +234,7 @@ test('identical interval reports are not repeated', async () => {
 		completed: 2,
 		failed: 0,
 		results: [
-			{ quest: 'Good Quest', account: 'main', message: 'done', finished: true },
+			{ questId: 'q-good', quest: 'Good Quest', account: 'main', message: 'done', finished: true, taskType: 'WATCH_VIDEO', progress: 10, target: 10, error: null },
 		],
 	});
 	await pilot.sweep('interval');
@@ -292,3 +297,4 @@ test('the pilot reports to the log when no channel is enabled', async () => {
 	assert.ok(result);
 	assert.equal(sent, 0, 'a disabled notifier is never called');
 });
+

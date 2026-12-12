@@ -15,6 +15,15 @@ export type AutoTaskType =
 	| 'ACHIEVEMENT_IN_GAME'
 	| 'ACHIEVEMENT_IN_ACTIVITY';
 
+export type SupportStatus = 'supported' | 'manual_action_required' | 'unsupported';
+
+export type QuestSupport = {
+	taskType: string | null;
+	status: SupportStatus;
+	reason: string;
+	manualAction?: string | null;
+};
+
 export type AutoProgress = {
 	value: number;
 	target: number;
@@ -57,12 +66,36 @@ const VIDEO_MAX_AHEAD_SECONDS = 10;
 /** How often the video progress is checked. */
 const VIDEO_TICK_MS = 1000;
 
+const MAX_ATTEMPTS = 3;
+
+function isRetryableMessage(message: string | null | undefined): boolean {
+	if (!message) return false;
+	return /rate limit|429|temporar|unavailable|timeout|network|econn|etimedout|fetch failed|5dd/i.test(message);
+}
+
+async function withRetries<T>(fn: (attempt: number) => Promise<T>, opts?: { attempts?: number; baseMs?: number; shouldRetry?: (value: T) => boolean; }): Promise<{ value: T; attempts: number }>{
+	const attempts = opts?.attempts ?? MAX_ATTEMPTS;
+	let last!: T;
+	for (let attempt = 1; attempt <= attempts; attempt++) {
+		last = await fn(attempt);
+		if (!opts?.shouldRetry?.(last) || attempt === attempts) {
+			return { value: last, attempts: attempt };
+		}
+		const backoff = Math.min(15_000, (opts?.baseMs ?? 1500) * Math.pow(2, attempt - 1));
+		await sleep(backoff);
+	}
+	return { value: last, attempts };
+}
+
 export type AutoRunResult = {
 	finished: boolean;
 	progress: number;
 	target: number;
 	taskType: string | null;
 	message: string;
+	verified?: boolean;
+	attempts?: number;
+	error?: string | null;
 };
 
 export type SessionEntry = {
@@ -94,6 +127,8 @@ export type RunAllOptions = {
 	quest?: string;
 	/** A queue that was fetched before, so the indexes stay stable. */
 	plan?: QueueJob[];
+	/** Only retry quests whose ids are in this set. */
+	onlyQuestIds?: Set<string> | null;
 };
 
 export type AccountSummary = {
@@ -110,10 +145,15 @@ export type AutoRunSummary = {
 	failed: number;
 	skipped: number;
 	results: {
+		questId: string;
 		quest: string;
 		account: string;
 		message: string;
 		finished: boolean;
+		taskType: string | null;
+		progress: number;
+		target: number;
+		error?: string | null;
 	}[];
 	accounts: string[];
 };
@@ -363,6 +403,55 @@ export class AutoService {
 		return AutoService.resolveTask(quest).target;
 	}
 
+	static classifySupport(taskType: string | null): QuestSupport {
+		if (!taskType) {
+			return {
+				taskType,
+				status: 'unsupported',
+				reason: 'This quest has no detectable task type.',
+				manualAction: 'Open the quest in Discord and check its requirements manually.',
+			};
+		}
+		if ((AUTOMATABLE as string[]).includes(taskType)) {
+			return {
+				taskType,
+				status: 'supported',
+				reason: 'This quest type can be automated by this bot.',
+				manualAction: null,
+			};
+		}
+		if (taskType === 'PLAY_ON_XBOX' || taskType === 'PLAY_ON_PLAYSTATION') {
+			return {
+				taskType,
+				status: 'manual_action_required',
+				reason: 'Console quests require playing on the console/platform; this bot cannot complete them.',
+				manualAction: 'Complete the quest on the required console/platform, then claim manually in Discord.',
+			};
+		}
+		if (taskType === 'ACHIEVEMENT_IN_GAME') {
+			return {
+				taskType,
+				status: 'manual_action_required',
+				reason: 'This quest requires a real in-game achievement.',
+				manualAction: 'Earn the required in-game achievement, then claim manually in Discord.',
+			};
+		}
+		if (taskType === 'ACHIEVEMENT_IN_ACTIVITY') {
+			return {
+				taskType,
+				status: 'manual_action_required',
+				reason: 'This activity achievement quest requires Discord/client-side activity completion.',
+				manualAction: 'Complete the activity in Discord as required, then claim manually in Discord.',
+			};
+		}
+		return {
+			taskType,
+			status: 'unsupported',
+			reason: `The task type ${taskType} is not supported by this bot.`,
+			manualAction: 'Complete it manually in Discord if possible.',
+		};
+	}
+
 	/**
 	 * Whether the automation can work on this quest at all.
 	 */
@@ -375,7 +464,7 @@ export class AutoService {
 		if (quest.user_status?.completed_at) return false;
 
 		const task = AutoService.resolveTask(quest);
-		return task.type !== null && AUTOMATABLE.includes(task.type);
+		return AutoService.classifySupport(task.type).status === 'supported';
 	}
 
 	/**
@@ -564,6 +653,12 @@ export class AutoService {
 				if (options.quest && !AutoService.matchesQuest(quest, options.quest)) {
 					continue;
 				}
+				if (options.onlyQuestIds && !options.onlyQuestIds.has(quest.id)) {
+					continue;
+				}
+				const task = AutoService.resolveTask(quest);
+				const support = AutoService.classifySupport(task.type);
+				if (support.status !== 'supported') continue;
 				runnable++;
 				jobs.push({ account: list.account, quest });
 			}
@@ -661,6 +756,7 @@ export class AutoService {
 				target: 0,
 				taskType: null,
 				message: 'This quest has no task configuration.',
+				error: 'No task configuration',
 			};
 		}
 
@@ -678,6 +774,7 @@ export class AutoService {
 				message: `This quest expired on ${new Date(
 					expiresAt,
 				).toUTCString()}.`,
+				error: 'Quest expired',
 			};
 		}
 
@@ -690,16 +787,19 @@ export class AutoService {
 				message: account
 					? `There is no usable session for the account "${account}".`
 					: 'No user session is configured. Add your own token with `/token add` (type **user**).',
+				error: 'No user session',
 			};
 		}
 
-		if (!AUTOMATABLE.includes(taskType)) {
+		const support = AutoService.classifySupport(taskType);
+		if (support.status !== 'supported') {
 			return {
 				finished: false,
 				progress: 0,
 				target,
 				taskType,
-				message: `The task type ${taskType} cannot be automated. Complete it in the Discord client.`,
+				message: `${support.reason}${support.manualAction ? ` ${support.manualAction}` : ''}`,
+				error: support.reason,
 			};
 		}
 
@@ -710,7 +810,16 @@ export class AutoService {
 			: null;
 
 		if (!enrolledAt) {
-			const enroll = await session.enroll(quest.id);
+			const enrollResult = await withRetries(
+				() => session.enroll(quest.id),
+				{
+					attempts: MAX_ATTEMPTS,
+					shouldRetry: (res) =>
+						!res.ok &&
+						isRetryableMessage(res.error ?? String(res.status)),
+				},
+			);
+			const enroll = enrollResult.value;
 			if (!enroll.ok) {
 				return {
 					finished: false,
@@ -718,13 +827,15 @@ export class AutoService {
 					target,
 					taskType,
 					message: `Enrolling failed: ${enroll.error ?? enroll.status}`,
+					error: enroll.error ?? String(enroll.status),
+					attempts: enrollResult.attempts,
 				};
 			}
 
 			enrolledAt = Date.now();
 		}
 
-		if (VIDEO_TASKS.includes(taskType)) {
+		if (VIDEO_TASKS.includes(taskType) || taskType.includes('VIDEO')) {
 			return this.runVideoQuest(
 				scope,
 				quest,
@@ -736,7 +847,7 @@ export class AutoService {
 			);
 		}
 
-		if (HEARTBEAT_TASKS.includes(taskType)) {
+		if (HEARTBEAT_TASKS.includes(taskType) || taskType.startsWith('PLAY') || taskType.startsWith('STREAM') || taskType.includes('ACTIVITY')) {
 			return this.runHeartbeatQuest(
 				scope,
 				quest,
@@ -753,6 +864,7 @@ export class AutoService {
 			target,
 			taskType,
 			message: `The task type ${taskType} cannot be automated. Complete it in the Discord client.`,
+			error: 'Unsupported task type',
 		};
 	}
 
@@ -794,7 +906,16 @@ export class AutoService {
 						? target
 						: Math.min(allowed, secondsDone + VIDEO_STEP_SECONDS);
 
-				const response = await session.videoProgress(quest.id, next);
+				const responseResult = await withRetries(
+				() => session.videoProgress(quest.id, next),
+				{
+					attempts: MAX_ATTEMPTS,
+					shouldRetry: (res) =>
+						!res.ok &&
+						isRetryableMessage(res.error ?? String(res.status)),
+				},
+			);
+			const response = responseResult.value;
 
 				if (!response.ok) {
 					return {
@@ -805,6 +926,8 @@ export class AutoService {
 						message: `The video progress was rejected: ${
 							response.error ?? response.status
 						}`,
+						error: response.error ?? String(response.status),
+						attempts: responseResult.attempts,
 					};
 				}
 
@@ -830,7 +953,16 @@ export class AutoService {
 		}
 
 		if (!completed) {
-			const response = await session.videoProgress(quest.id, target);
+			const responseResult = await withRetries(
+				() => session.videoProgress(quest.id, target),
+				{
+					attempts: MAX_ATTEMPTS,
+					shouldRetry: (res) =>
+						!res.ok &&
+						isRetryableMessage(res.error ?? String(res.status)),
+				},
+			);
+			const response = responseResult.value;
 
 			if (!response.ok) {
 				return {
@@ -841,13 +973,42 @@ export class AutoService {
 					message: `The video progress was rejected: ${
 						response.error ?? response.status
 					}`,
+					error: response.error ?? String(response.status),
+					attempts: responseResult.attempts,
 				};
 			}
 
-			completed = Boolean(
-				(response.data as { completed_at?: string | null } | null)
-					?.completed_at,
-			);
+			const status = response.data as {
+				completed_at?: string | null;
+				progress?: Record<string, { value?: number }>;
+			} | null;
+			completed = Boolean(status?.completed_at);
+			const serverValue = status?.progress?.[taskType]?.value;
+			if (typeof serverValue === 'number' && serverValue > secondsDone) {
+				secondsDone = serverValue;
+			}
+		}
+
+		if (!completed) {
+			// Verify from live quest state before claiming completion.
+			const verify = await session.listQuests();
+			const live = verify.data?.quests?.find((q) => q.id === quest.id);
+			const liveTask = live?.user_status?.progress?.[taskType]?.value;
+			const liveCompleted = Boolean(live?.user_status?.completed_at);
+			if (typeof liveTask === 'number') secondsDone = Math.max(secondsDone, liveTask);
+			completed = liveCompleted || secondsDone >= target;
+		}
+
+		if (!completed) {
+			return {
+				finished: false,
+				progress: secondsDone,
+				target,
+				taskType,
+				message: 'Quest progress was sent, but Discord has not marked the quest as completed yet.',
+				error: 'Completion not verified',
+				verified: false,
+			};
 		}
 
 		report(target, 'done');
@@ -857,7 +1018,8 @@ export class AutoService {
 			progress: target,
 			target,
 			taskType,
-			message: `The quest "${quest.config.messages.quest_name}" is completed. Claim the reward in the Discord client (Discord asks for a captcha there).`,
+			message: `The quest "${quest.config.messages.quest_name}" is completed (verified). Claim the reward manually in the Discord client.`,
+			verified: true,
 		};
 	}
 
@@ -887,32 +1049,41 @@ export class AutoService {
 			return typeof progress === 'number' ? progress : 0;
 		};
 
+		let lastProgress = quest.user_status?.progress?.[taskType]?.value ?? 0;
 		for (;;) {
 			if (this.isStopping(scope)) {
 				return {
 					finished: false,
-					progress: readProgress(null),
+					progress: lastProgress,
 					target,
 					taskType,
 					message: 'The queue was stopped.',
+					error: 'Stopped by user',
 				};
 			}
 
-			const response = await session.heartbeat(
-				quest.id,
-				applicationId,
-				false,
+			const responseResult = await withRetries(
+				() => session.heartbeat(quest.id, applicationId, false),
+				{
+					attempts: MAX_ATTEMPTS,
+					shouldRetry: (res) =>
+						!res.ok &&
+						isRetryableMessage(res.error ?? String(res.status)),
+				},
 			);
+			const response = responseResult.value;
 
 			if (!response.ok) {
 				return {
 					finished: false,
-					progress: 0,
+					progress: lastProgress,
 					target,
 					taskType,
 					message: `The heartbeat was rejected: ${
 						response.error ?? response.status
 					}`,
+					error: response.error ?? String(response.status),
+					attempts: responseResult.attempts,
 				};
 			}
 
@@ -922,22 +1093,42 @@ export class AutoService {
 			} | null;
 
 			const progress = readProgress(status);
-			report(progress, 'running');
+			if (progress > lastProgress) lastProgress = progress;
+			report(lastProgress, 'running');
 
 			if (status?.completed_at) {
-				await session.heartbeat(quest.id, applicationId, true);
+				// Best-effort terminal heartbeat; ignore failure.
+				try { await session.heartbeat(quest.id, applicationId, true); } catch {}
+				// Verify completion from live quest state before marking finished.
+				const verify = await session.listQuests();
+				const live = verify.data?.quests?.find((q) => q.id === quest.id);
+				const liveValue = live?.user_status?.progress?.[taskType]?.value;
+				const liveCompleted = Boolean(live?.user_status?.completed_at);
+				if (typeof liveValue === 'number' && liveValue > lastProgress) lastProgress = liveValue;
+				const verified = liveCompleted || lastProgress >= target;
+				if (!verified) {
+					return {
+						finished: false,
+						progress: lastProgress,
+						target,
+						taskType,
+						message: 'Heartbeat sent, but Discord has not marked the quest as completed yet.',
+						error: 'Completion not verified',
+						verified: false,
+					};
+				}
 				report(target, 'done');
-
 				return {
 					finished: true,
 					progress: target,
 					target,
 					taskType,
-					message: `The quest "${quest.config.messages.quest_name}" is completed. Claim the reward in the Discord client.`,
+					message: `The quest "${quest.config.messages.quest_name}" is completed (verified). Claim the reward manually in the Discord client.`,
+					verified: true,
 				};
 			}
 
-			Logger.info(`Heartbeat ${quest.id} (${taskType}): ${progress}/${target}s`);
+			Logger.info(`Heartbeat ${quest.id} (${taskType}): ${lastProgress}/${target}s`);
 
 			await sleep(60_000);
 		}
@@ -1030,10 +1221,15 @@ export class AutoService {
 					);
 
 					results[index] = {
+						questId: job.quest.id,
 						quest: job.quest.config.messages.quest_name,
 						account: job.account,
 						message: result.message,
 						finished: result.finished,
+						taskType: result.taskType,
+						progress: result.progress,
+						target: result.target,
+						error: result.error ?? (result.finished ? null : result.message),
 					};
 				}
 			};

@@ -16,6 +16,7 @@ import {
 	renderProgressBar,
 } from './theme';
 import { officialQuestUrl } from '../utils/questUrl';
+import { AutoService } from '../services/autoService';
 
 const STATUS_EMOJI: Record<QuestEligibility, string> = {
 	[QuestEligibility.AVAILABLE]: EMOJI.available,
@@ -88,6 +89,124 @@ export function eligibilityLabel(quest: {
 	}`;
 }
 
+type SupportInfo = {
+	status: 'supported' | 'manual_action_required' | 'unsupported';
+	reason: string;
+	manualAction: string | null;
+};
+
+/**
+ * The automation support of a quest. Uses the classification attached by
+ * QuestService when present and derives it from the task type otherwise
+ * (catalogue/public views never went through QuestService).
+ */
+export function supportOf(quest: QuestView): SupportInfo {
+	if (quest.supportStatus) {
+		return {
+			status: quest.supportStatus,
+			reason:
+				quest.supportReason ??
+				'This quest type can be automated by this bot.',
+			manualAction: quest.manualAction ?? null,
+		};
+	}
+
+	const classified = AutoService.classifySupport(
+		quest.taskTypes[0] ?? quest.tasks[0]?.type ?? null,
+	);
+	return {
+		status: classified.status,
+		reason: classified.reason,
+		manualAction: classified.manualAction ?? null,
+	};
+}
+
+const SUPPORT_LABELS: Record<SupportInfo['status'], string> = {
+	supported: '✅ Supported',
+	manual_action_required: '⚠️ Manual action required',
+	unsupported: '❌ Unsupported',
+};
+
+const SUPPORT_SHORT_LABELS: Record<SupportInfo['status'], string> = {
+	supported: 'Supported',
+	manual_action_required: 'Manual action required',
+	unsupported: 'Unsupported',
+};
+
+export function supportLabel(quest: QuestView): string {
+	return SUPPORT_LABELS[supportOf(quest).status];
+}
+
+export function supportShortLabel(quest: QuestView): string {
+	return SUPPORT_SHORT_LABELS[supportOf(quest).status];
+}
+
+/**
+ * The "Automation support" field value: status, why, and - for quests the
+ * bot cannot finish - exactly what the user has to do manually. A completed
+ * quest additionally gets the manual-claim note; claiming is never done
+ * automatically (Discord requires its client/captcha flow).
+ */
+function supportFieldValue(
+	quest: QuestView,
+	includeClaimGuidance = true,
+): string {
+	const support = supportOf(quest);
+	const lines = [SUPPORT_LABELS[support.status], support.reason];
+
+	if (support.manualAction) {
+		lines.push(`Manual: ${support.manualAction}`);
+	}
+
+	if (
+		includeClaimGuidance &&
+		quest.eligibility === QuestEligibility.COMPLETED &&
+		!quest.progress?.claimedAt
+	) {
+		lines.push(
+			'Completed - claim the reward manually in Discord (use **Open Quest** / **Claim in Discord** below).',
+		);
+	}
+
+	return lines.join('\n').slice(0, 1024);
+}
+
+/** The "Last attempt" field value, or null when no attempt was recorded. */
+function attemptFieldValue(quest: QuestView): string | null {
+	const attempt = quest.attempt;
+	if (
+		!attempt ||
+		(!attempt.lastAttemptAt &&
+			!attempt.lastError &&
+			!attempt.lastResult &&
+			attempt.retryCount === 0)
+	) {
+		return null;
+	}
+
+	const lines: string[] = [];
+
+	if (attempt.lastAttemptAt) {
+		lines.push(
+			`Last attempt: ${new Date(attempt.lastAttemptAt).toUTCString()}`,
+		);
+	}
+	if (attempt.lastResult) {
+		lines.push(`Result: ${attempt.lastResult}`);
+	}
+	if (attempt.retryCount > 0) {
+		lines.push(`Retries: ${attempt.retryCount}`);
+	}
+	if (attempt.accountLabel) {
+		lines.push(`Account: \`${attempt.accountLabel}\``);
+	}
+	if (attempt.lastError) {
+		lines.push(`Error: ${attempt.lastError.slice(0, 400)}`);
+	}
+
+	return lines.length ? lines.join('\n').slice(0, 1024) : null;
+}
+
 export function questListEmbed(
 	quests: QuestView[],
 	source: string,
@@ -116,7 +235,7 @@ export function questListEmbed(
 		return `${STATUS_EMOJI[quest.eligibility]} **${quest.name}**\n` +
 			`\`${quest.id}\` - ${quest.applicationName ?? 'unknown app'} - ${
 				platform || 'no platform'
-			}`;
+			} - ${supportShortLabel(quest)}`;
 	});
 
 	if (lines.length === 0) {
@@ -203,6 +322,16 @@ export function questDetailEmbed(quest: QuestDetail): EmbedBuilder {
 		})
 		.setTimestamp();
 
+	embed.addFields({
+		name: 'Automation support',
+		value: supportFieldValue(quest),
+	});
+
+	const attemptText = attemptFieldValue(quest);
+	if (attemptText) {
+		embed.addFields({ name: 'Last attempt', value: attemptText });
+	}
+
 	if (quest.progress) {
 		embed.addFields({
 			name: 'Progress',
@@ -262,6 +391,8 @@ export function questPanelEmbed(
 				.join('\n')
 		: 'unknown';
 
+	const attemptText = attemptFieldValue(quest);
+
 	const embed = new EmbedBuilder()
 		.setColor(STATUS_COLOR[quest.eligibility])
 		.setTitle('QUEST COMPLETER')
@@ -293,6 +424,20 @@ export function questPanelEmbed(
 			},
 			{ name: 'Requirement', value: tasks, inline: false },
 			{ name: 'Progress', value: progressValue, inline: false },
+			{
+				name: 'Automation support',
+				value: supportFieldValue(quest),
+				inline: false,
+			},
+			...(attemptText
+				? [
+						{
+							name: 'Last attempt',
+							value: attemptText,
+							inline: false,
+						},
+				  ]
+				: []),
 		)
 		.setFooter({
 			text: `Quest ID ${quest.id} - ${quest.source}${
@@ -943,7 +1088,7 @@ function publicQuestLine(index: number, quest: QuestView): string {
 	return (
 		`**${index + 1}. ${quest.name}** - ` +
 		`${STATUS_EMOJI[quest.eligibility]} ${ELIGIBILITY_LABELS[quest.eligibility]} - ` +
-		`${rewardText} - ${expires}`
+		`${rewardText} - ${expires} - ${supportShortLabel(quest)}`
 	);
 }
 
@@ -1034,6 +1179,11 @@ export function publicQuestDetailEmbed(quest: QuestDetail): EmbedBuilder {
 		.setFooter({ text: `Quest ID ${quest.id} - source: ${quest.source}` })
 		.setTimestamp();
 
+	embed.addFields({
+		name: 'Automation support',
+		value: supportFieldValue(quest, false),
+	});
+
 	if (quest.imageUrl) {
 		embed.setImage(quest.imageUrl);
 	}
@@ -1055,6 +1205,7 @@ export function checkProgressEmbed(summary: {
 	claimable: number;
 	live: boolean;
 	accounts: string[];
+	quests?: QuestView[];
 }): EmbedBuilder {
 	const lines = [
 		summary.live
@@ -1066,7 +1217,7 @@ export function checkProgressEmbed(summary: {
 		'Progress values come from Discord responses only. Nothing was claimed automatically.',
 	];
 
-	return new EmbedBuilder()
+	const embed = new EmbedBuilder()
 		.setColor(COLORS.primary)
 		.setTitle('QUEST PROGRESS CHECK')
 		.setDescription(lines.join('\n'))
@@ -1095,4 +1246,22 @@ export function checkProgressEmbed(summary: {
 			},
 		)
 		.setTimestamp();
+
+	if (summary.quests && summary.quests.length > 0) {
+		const countSupport = (status: SupportInfo['status']) =>
+			summary.quests!.filter(
+				(quest) => supportOf(quest).status === status,
+			).length;
+
+		embed.addFields({
+			name: 'Automation support',
+			value:
+				`✅ Supported: ${countSupport('supported')} | ` +
+				`⚠️ Manual action required: ${countSupport('manual_action_required')} | ` +
+				`❌ Unsupported: ${countSupport('unsupported')}\n` +
+				'Manual/unsupported quests are listed in the panel - complete and claim those in Discord.',
+		});
+	}
+
+	return embed;
 }

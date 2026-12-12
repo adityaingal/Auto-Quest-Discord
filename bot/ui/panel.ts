@@ -20,8 +20,13 @@ import {
 	questPanelEmbed,
 	publicQuestDetailEmbed,
 	publicQuestListEmbed,
+	supportShortLabel,
 	verifiedQuestUrl,
 } from './embeds';
+import {
+	officialQuestUrl,
+	verifiedOfficialQuestUrl,
+} from '../utils/questUrl';
 import { checkAllButton } from './components';
 import { formatDuration } from './theme';
 
@@ -551,7 +556,10 @@ function describeQuest(quest: QuestView): string {
 			: reward.name
 		: 'no reward';
 
-	return `${head} - ${STATUS_TEXT[quest.eligibility]}`.slice(0, 100);
+	return `${head} - ${STATUS_TEXT[quest.eligibility]} - ${supportShortLabel(quest)}`.slice(
+		0,
+		100,
+	);
 }
 
 /**
@@ -620,44 +628,46 @@ function navButtons(
 }
 
 /**
- * The action buttons under the embed: the official quest URL (when the
- * catalogue published one), details, progress, refresh and help.
+ * The action buttons under the embed: **Open Quest** (validated official
+ * URL for this quest id), **Claim in Discord** (manual claiming only -
+ * the bot never claims rewards), details, refresh and a single-quest
+ * retry. The refresh button carries the active filter along.
  */
 export function actionButtons(
 	quest: QuestDetail,
 	account = '-',
+	filter: QuestFilter = 'all',
 ): ActionRowBuilder<ButtonBuilder> {
 	const components: ButtonBuilder[] = [];
-
-	if (quest.ctaLink) {
-		components.push(
-			new ButtonBuilder()
-				.setLabel('View Quest')
-				.setStyle(ButtonStyle.Link)
-				.setURL(quest.ctaLink),
-		);
-	}
+	const url =
+		verifiedOfficialQuestUrl(quest.ctaLink) ??
+		officialQuestUrl(quest.id) ??
+		'https://discord.com/quest-home';
 
 	components.push(
+		new ButtonBuilder()
+			.setLabel('Open Quest')
+			.setStyle(ButtonStyle.Link)
+			.setURL(url),
+		new ButtonBuilder()
+			.setLabel('Claim in Discord')
+			.setStyle(ButtonStyle.Link)
+			.setURL('https://discord.com/quest-home'),
 		new ButtonBuilder()
 			.setCustomId(`${PANEL_IDS.details}:${quest.id}:${account}`)
 			.setLabel('Details')
 			.setStyle(ButtonStyle.Primary),
 		new ButtonBuilder()
-			.setCustomId(`${PANEL_IDS.progress}:${quest.id}:${account}`)
-			.setLabel('Progress')
+			.setCustomId(`${PANEL_IDS.refresh}:${quest.id}:${account}:${filter}`)
+			.setLabel('Refresh')
 			.setStyle(ButtonStyle.Secondary),
 		new ButtonBuilder()
-			.setCustomId(`${PANEL_IDS.refresh}:${quest.id}:${account}`)
-			.setLabel('Refresh')
-			.setStyle(ButtonStyle.Success),
-		new ButtonBuilder()
-			.setCustomId(`${PANEL_IDS.help}:${quest.id}:${account}`)
-			.setLabel('Help')
-			.setStyle(ButtonStyle.Danger),
+			.setCustomId(`quest:panel_retry:${quest.id}:${account}`)
+			.setLabel('Retry')
+			.setStyle(ButtonStyle.Secondary),
 	);
 
-	return new ActionRowBuilder<ButtonBuilder>().addComponents(components);
+	return new ActionRowBuilder<ButtonBuilder>().addComponents(components.slice(0,5));
 }
 
 /**
@@ -673,13 +683,15 @@ export function automationRow(
 	return new ActionRowBuilder<ButtonBuilder>().addComponents(
 		new ButtonBuilder()
 			.setCustomId(`${PANEL_IDS.completeAll}:${account}:${filter}`)
-			.setLabel('Complete All Quests')
-			.setStyle(ButtonStyle.Success)
-			.setEmoji('⚡'),
+			.setLabel('Complete All')
+			.setStyle(ButtonStyle.Success),
 		checkAllButton(),
+		new ButtonBuilder()
+			.setCustomId(`quest:panel_retry_failed:${account}:${filter}`)
+			.setLabel('Retry Failed')
+			.setStyle(ButtonStyle.Secondary),
 	);
 }
-
 /**
  * Assembles the complete panel: the embed, the filter buttons, the select
  * menu and the action buttons.
@@ -699,7 +711,7 @@ export function buildQuestPanel(
 	return {
 		embeds: [questPanelEmbed(quest, accountLabel, filter)],
 		components: [
-			actionButtons(quest, account),
+			actionButtons(quest, account, filter),
 			filterButtons(filter, account),
 			automationRow(account, filter),
 			questSelectMenu(filtered, quest.id, safePage, account, filter),

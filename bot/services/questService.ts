@@ -1,4 +1,4 @@
-import { Repositories } from '../database/repositories';
+﻿import { Repositories } from '../database/repositories';
 import { LinkedAccountProvider } from '../integrations/linkedAccountProvider';
 import { QuestCatalog, QuestProvider } from '../integrations/questProvider';
 import { QuestDetail, QuestView } from '../models/quest';
@@ -86,6 +86,63 @@ export class QuestService {
 		return this.autoService?.defaultAccount(scope) ?? undefined;
 	}
 
+	private annotateSupport(quest: QuestView): QuestView {
+		const taskType = quest.taskTypes[0] ?? quest.tasks[0]?.type ?? null;
+		const support = AutoService.classifySupport(taskType);
+		return {
+			...quest,
+			supportStatus: support.status,
+			supportReason: support.reason,
+			manualAction: support.manualAction ?? null,
+		};
+	}
+
+	private annotateSupportDetail(quest: QuestDetail): QuestDetail {
+		return this.annotateSupport(quest) as QuestDetail;
+	}
+
+	/**
+	 * Attaches the last stored automation attempt (time, error, retries) of
+	 * this scope's user to the view, so the panel can show what happened on
+	 * the previous run. Read-only: nothing is written here.
+	 */
+	private attachAttempt<T extends QuestView>(
+		quest: T,
+		discordUserId: string,
+	): T {
+		const stored =
+			typeof this.repositories.getProgress === 'function'
+				? this.repositories.getProgress(discordUserId, quest.id)
+				: undefined;
+
+		if (!stored) {
+			return quest.attempt === undefined
+				? { ...quest, attempt: null }
+				: quest;
+		}
+
+		const supportStatus =
+			stored.support_status === 'supported' ||
+			stored.support_status === 'manual_action_required' ||
+			stored.support_status === 'unsupported'
+				? stored.support_status
+				: (quest.supportStatus ?? null);
+
+		return {
+			...quest,
+			attempt: {
+				lastAttemptAt: stored.last_attempt_at ?? null,
+				lastError: stored.last_error ?? null,
+				retryCount: stored.retry_count ?? 0,
+				lastResult: stored.last_result ?? null,
+				accountLabel: stored.account_label ?? null,
+				supportStatus,
+				manualAction:
+					stored.manual_action_required ?? quest.manualAction ?? null,
+			},
+		};
+	}
+
 	/**
 	 * Lists quests. Live data is preferred when the scope has an account and
 	 * Discord actually serves it, otherwise the catalogue is used.
@@ -106,7 +163,7 @@ export class QuestService {
 		// break the command - the fallbacks below answer instead.
 		let live: Awaited<
 			ReturnType<AutoService['listLiveQuests']>
-		> = null;
+		> | null = null;
 		try {
 			live =
 				(await this.autoService?.listLiveQuests(
@@ -121,20 +178,29 @@ export class QuestService {
 
 		if (live && live.quests.length > 0) {
 			return {
-				quests: live.quests.map((quest) => toQuestViewFromPayload(quest)),
+				quests: live.quests.map((quest) =>
+					this.attachAttempt(
+						this.annotateSupport(toQuestViewFromPayload(quest)),
+						scope.userId,
+					),
+				),
 				source: `user-session (${live.account})`,
 				live: true,
 			};
 		}
 
 		try {
-			const quests = await this.linked.listFor(scope.userId);
+			const quests = (await this.linked.listFor(scope.userId)).map((q) =>
+				this.attachAttempt(this.annotateSupport(q), scope.userId),
+			);
 			return { quests, source: this.linked.name, live: true };
 		} catch (error) {
 			if (!isFallbackError(error)) throw error;
 		}
 
-		const quests = await this.catalog.list();
+		const quests = (await this.catalog.list()).map((q) =>
+			this.attachAttempt(this.annotateSupport(q), scope.userId),
+		);
 		return { quests, source: this.catalog.name, live: false };
 	}
 
@@ -158,24 +224,35 @@ export class QuestService {
 		);
 
 		if (liveQuest) {
-			return {
-				...toQuestViewFromPayload(liveQuest),
-				description:
-					liveQuest.config.messages.quest_name ?? null,
-				sharePolicy: null,
-				ctaLabel: null,
-				ctaLink: null,
-				...mediaFromPayload(liveQuest),
-			};
+			return this.attachAttempt(
+				this.annotateSupportDetail({
+					...toQuestViewFromPayload(liveQuest),
+					description:
+						liveQuest.config.messages.quest_name ?? null,
+					sharePolicy: null,
+					ctaLabel: null,
+					ctaLink: null,
+					...mediaFromPayload(liveQuest),
+				}),
+				scope.userId,
+			);
 		}
 
 		try {
-			return await this.linked.require(questId, scope.userId);
+			return this.attachAttempt(
+				this.annotateSupportDetail(
+					await this.linked.require(questId, scope.userId),
+				),
+				scope.userId,
+			);
 		} catch (error) {
 			if (!isFallbackError(error)) throw error;
 		}
 
-		return this.catalog.require(questId);
+		return this.attachAttempt(
+			this.annotateSupportDetail(await this.catalog.require(questId)),
+			scope.userId,
+		);
 	}
 
 	async status(
@@ -222,7 +299,10 @@ export class QuestService {
 			};
 		}
 
-		return quest;
+		// Attach the persisted attempt metadata for the UI. `get()` already
+		// attached it by quest id; refresh it here so the row restored above
+		// (looked up by the requested id) is the one that is shown.
+		return this.attachAttempt(quest, scope.userId);
 	}
 
 	/**
@@ -298,10 +378,10 @@ export class QuestService {
 
 			for (const list of all) {
 				for (const payload of list.quests) {
-					const view = toQuestViewFromPayload(
+					const view = this.annotateSupport(toQuestViewFromPayload(
 						payload,
 						`user-session (${list.account})`,
-					);
+					));
 					if (!seen.has(view.id)) seen.set(view.id, view);
 				}
 			}
@@ -390,10 +470,10 @@ export class QuestService {
 			live = true;
 
 			for (const payload of list.quests) {
-				const view = toQuestViewFromPayload(
+				const view = this.annotateSupport(toQuestViewFromPayload(
 					payload,
 					`user-session (${list.account})`,
-				);
+				));
 				if (!views.has(view.id)) views.set(view.id, view);
 			}
 		}

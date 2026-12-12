@@ -204,10 +204,10 @@ function fakeLinked() {
 
 // ------------------------------------------------------------- migrations
 
-test('migrations v1-v9 are unchanged and v10 is additive', () => {
+test('migrations v1-v9 are unchanged and v10+ are additive', () => {
 	assert.deepEqual(
 		MIGRATIONS.map((migration) => migration.version),
-		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
 	);
 
 	const v9 = MIGRATIONS.find((migration) => migration.version === 9)!;
@@ -246,6 +246,18 @@ test('migrations v1-v9 are unchanged and v10 is additive', () => {
 	assert.ok(v13.sql.includes('ADD COLUMN media_mode'));
 	assert.ok(!v13.sql.includes('DELETE'));
 	assert.ok(!v13.sql.includes('DROP'));
+
+	const v14 = MIGRATIONS.find((migration) => migration.version === 14)!;
+	assert.equal(v14.name, 'quest_attempt_tracking');
+	// Additive columns on quest_progress only: attempt/error/retry tracking.
+	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN task_type'));
+	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN support_status'));
+	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN last_attempt_at'));
+	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN last_error'));
+	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN retry_count'));
+	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN last_result'));
+	assert.ok(!v14.sql.includes('DELETE'));
+	assert.ok(!v14.sql.includes('DROP'));
 });
 
 test('published variants with different assets and start times share one identity', () => {

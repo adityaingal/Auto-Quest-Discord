@@ -1,4 +1,4 @@
-import { Repositories } from '../database/repositories';
+﻿import { Repositories } from '../database/repositories';
 import { QuestView } from '../models/quest';
 import { QuestEligibility } from '../models/enums';
 import { Logger } from '../utils/logger';
@@ -48,6 +48,56 @@ export class ProgressService {
 				`${before.value}s -> ${quest.progress.value}s (${quest.eligibility})`,
 			);
 		}
+	}
+
+	recordAttempt(params: {
+		discordUserId: string;
+		questId: string;
+		status: string;
+		value: number;
+		target: number;
+		percent: number;
+		enrolledAt?: string | null;
+		completedAt?: string | null;
+		claimedAt?: string | null;
+		taskType?: string | null;
+		supportStatus?: string | null;
+		manualActionRequired?: string | null;
+		lastError?: string | null;
+		lastResult: string;
+		accountLabel?: string | null;
+		incrementRetry?: boolean;
+	}): void {
+		const now = new Date().toISOString();
+		this.repositories.saveQuestAttempt({
+			discord_user_id: params.discordUserId,
+			quest_id: params.questId,
+			status: params.status,
+			value: params.value,
+			target: params.target,
+			percent: params.percent,
+			enrolled_at: params.enrolledAt ?? null,
+			completed_at: params.completedAt ?? null,
+			claimed_at: params.claimedAt ?? null,
+			task_type: params.taskType ?? null,
+			support_status: params.supportStatus ?? null,
+			manual_action_required: params.manualActionRequired ?? null,
+			last_attempt_at: now,
+			last_error: params.lastError ?? null,
+			last_result: params.lastResult,
+			account_label: params.accountLabel ?? null,
+			increment_retry: params.incrementRetry,
+		});
+		this.repositories.addHistory(
+			params.discordUserId,
+			params.questId,
+			'attempt',
+			`${params.lastResult}${params.lastError ? `: ${params.lastError}` : ''}`.slice(0, 500),
+		);
+	}
+
+	listFailed(discordUserId: string) {
+		return this.repositories.listFailedQuestAttempts(discordUserId);
 	}
 
 	list(discordUserId: string) {

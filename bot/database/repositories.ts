@@ -41,6 +41,14 @@ export type QuestProgressRow = {
 	completed_at: string | null;
 	claimed_at: string | null;
 	updated_at: string;
+	task_type?: string | null;
+	support_status?: string | null;
+	manual_action_required?: string | null;
+	last_attempt_at?: string | null;
+	last_error?: string | null;
+	retry_count?: number;
+	last_result?: string | null;
+	account_label?: string | null;
 };
 
 export type NotificationSettings = {
@@ -417,30 +425,57 @@ export class Repositories {
 		enrolled_at: string | null;
 		completed_at: string | null;
 		claimed_at: string | null;
+		task_type?: string | null;
+		support_status?: string | null;
+		manual_action_required?: string | null;
+		last_attempt_at?: string | null;
+		last_error?: string | null;
+		retry_count?: number;
+		last_result?: string | null;
+		account_label?: string | null;
 	}): void {
+		const existing = this.getProgress(row.discord_user_id, row.quest_id);
 		this.db.run(
 			`INSERT INTO quest_progress
 				(discord_user_id, quest_id, status, value, target, percent,
-				 enrolled_at, completed_at, claimed_at, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+				 enrolled_at, completed_at, claimed_at, updated_at,
+				 task_type, support_status, manual_action_required,
+				 last_attempt_at, last_error, retry_count, last_result, account_label)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(discord_user_id, quest_id) DO UPDATE SET
 				status = excluded.status,
 				value = excluded.value,
 				target = excluded.target,
 				percent = excluded.percent,
-				enrolled_at = excluded.enrolled_at,
-				completed_at = excluded.completed_at,
-				claimed_at = excluded.claimed_at,
-				updated_at = datetime('now')`,
+				enrolled_at = COALESCE(excluded.enrolled_at, quest_progress.enrolled_at),
+				completed_at = COALESCE(excluded.completed_at, quest_progress.completed_at),
+				claimed_at = COALESCE(excluded.claimed_at, quest_progress.claimed_at),
+				updated_at = datetime('now'),
+				task_type = COALESCE(excluded.task_type, quest_progress.task_type),
+				support_status = COALESCE(excluded.support_status, quest_progress.support_status),
+				manual_action_required = COALESCE(excluded.manual_action_required, quest_progress.manual_action_required),
+				last_attempt_at = COALESCE(excluded.last_attempt_at, quest_progress.last_attempt_at),
+				last_error = excluded.last_error,
+				retry_count = COALESCE(excluded.retry_count, quest_progress.retry_count),
+				last_result = COALESCE(excluded.last_result, quest_progress.last_result),
+				account_label = COALESCE(excluded.account_label, quest_progress.account_label)`,
 			row.discord_user_id,
 			row.quest_id,
 			row.status,
 			row.value,
 			row.target,
 			row.percent,
-			row.enrolled_at,
-			row.completed_at,
-			row.claimed_at,
+			row.enrolled_at ?? existing?.enrolled_at ?? null,
+			row.completed_at ?? existing?.completed_at ?? null,
+			row.claimed_at ?? existing?.claimed_at ?? null,
+			row.task_type ?? existing?.task_type ?? null,
+			row.support_status ?? existing?.support_status ?? null,
+			row.manual_action_required ?? existing?.manual_action_required ?? null,
+			row.last_attempt_at ?? existing?.last_attempt_at ?? null,
+			row.last_error ?? null,
+			row.retry_count ?? existing?.retry_count ?? 0,
+			row.last_result ?? existing?.last_result ?? null,
+			row.account_label ?? existing?.account_label ?? null,
 		);
 	}
 
@@ -459,6 +494,63 @@ export class Repositories {
 			'SELECT * FROM quest_progress WHERE discord_user_id = ? AND quest_id = ?',
 			discordUserId,
 			questId,
+		);
+	}
+
+	saveQuestAttempt(row: {
+		discord_user_id: string;
+		quest_id: string;
+		status: string;
+		value: number;
+		target: number;
+		percent: number;
+		enrolled_at?: string | null;
+		completed_at?: string | null;
+		claimed_at?: string | null;
+		task_type?: string | null;
+		support_status?: string | null;
+		manual_action_required?: string | null;
+		last_attempt_at: string;
+		last_error: string | null;
+		last_result: string;
+		account_label?: string | null;
+		increment_retry?: boolean;
+	}): void {
+		const existing = this.getProgress(row.discord_user_id, row.quest_id);
+		const retryCount = (existing?.retry_count ?? 0) + (row.increment_retry ? 1 : 0);
+		this.saveProgress({
+			discord_user_id: row.discord_user_id,
+			quest_id: row.quest_id,
+			status: row.status,
+			value: row.value,
+			target: row.target,
+			percent: row.percent,
+			enrolled_at: row.enrolled_at ?? existing?.enrolled_at ?? null,
+			completed_at: row.completed_at ?? existing?.completed_at ?? null,
+			claimed_at: row.claimed_at ?? existing?.claimed_at ?? null,
+			task_type: row.task_type ?? existing?.task_type ?? null,
+			support_status: row.support_status ?? existing?.support_status ?? null,
+			manual_action_required: row.manual_action_required ?? null,
+			last_attempt_at: row.last_attempt_at,
+			last_error: row.last_error,
+			retry_count: retryCount,
+			last_result: row.last_result,
+			account_label: row.account_label ?? existing?.account_label ?? null,
+		});
+	}
+
+	listFailedQuestAttempts(discordUserId: string): QuestProgressRow[] {
+		return this.db.all<QuestProgressRow>(
+			`SELECT * FROM quest_progress
+			 WHERE discord_user_id = ?
+			   AND (support_status = 'supported' OR support_status IS NULL)
+			   AND completed_at IS NULL
+			   AND (
+					last_result = 'failed'
+					OR (last_error IS NOT NULL AND TRIM(last_error) != '')
+			   )
+			 ORDER BY updated_at DESC`,
+			discordUserId,
 		);
 	}
 

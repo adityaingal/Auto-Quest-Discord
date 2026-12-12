@@ -8,6 +8,7 @@ import {
 	StringSelectMenuBuilder,
 } from 'discord.js';
 import { Services } from '../services';
+import { AutoService } from '../services/autoService';
 import { AccountScope } from '../services/scope';
 import { Logger } from '../utils/logger';
 import { toUserMessage } from '../utils/errors';
@@ -37,7 +38,7 @@ import {
 	OWNER_COMMAND_IDS,
 } from '../ui/panel';
 import type { QueueEntry } from '../ui/embeds';
-import type { QueueJob, AutoProgress } from '../services/autoService';
+import type { QueueJob, AutoProgress, AutoRunSummary } from '../services/autoService';
 import type { QuestPayload } from '../integrations/userSession';
 
 type Handler = (
@@ -69,6 +70,8 @@ export class InteractionRouter {
 		this.register('quest:panel_help', this.handlePanelHelp);
 		this.register('quest:access', this.handleQuestAccess);
 		this.register('quest:panel_complete_all', this.handleCompleteAll);
+		this.register('quest:panel_retry_failed', this.handleRetryFailed);
+		this.register('quest:panel_retry', this.handlePanelRetryOne);
 		this.register('quest:panel_filter', this.handlePanelFilter);
 		this.register('quest:check_all', this.handleCheckAll);
 		this.register('quest:pub_prev', this.handlePublicNav);
@@ -628,6 +631,7 @@ export class InteractionRouter {
 
 		const scope = services.scopeFor(interaction.user.id);
 		const account = decodeSegment(interaction.customId.split(':')[3]);
+		const filter = decodeFilter(interaction.customId.split(':')[4]);
 		const questId = interaction.isStringSelectMenu()
 			? interaction.values[0]
 			: undefined;
@@ -641,6 +645,7 @@ export class InteractionRouter {
 			questId,
 			account,
 			page,
+			filter,
 		);
 
 		await interaction.update({ ...payload });
@@ -656,7 +661,13 @@ export class InteractionRouter {
 		const parts = interaction.customId.split(':');
 		const page = Number(parts[2] ?? 0);
 		const account = decodeSegment(parts[3]);
-		const questId = parts[4] ?? null;
+		// quest:panel_prev|next:<page>:<account>:<filter>:<questId>
+		// (messages sent before the filter segment existed have
+		// the quest id in parts[4] instead)
+		const hasFilter =
+			parts[4] === 'all' || parts[4] === 'videos' || parts[4] === 'games';
+		const filter = hasFilter ? decodeFilter(parts[4]) : 'all';
+		const questId = hasFilter ? parts[5] ?? null : parts[4] ?? null;
 
 		const target =
 			interaction.customId.startsWith('quest:panel_next:')
@@ -669,6 +680,7 @@ export class InteractionRouter {
 			questId,
 			account,
 			target,
+			filter,
 		);
 
 		await interaction.update({ ...payload });
@@ -683,6 +695,7 @@ export class InteractionRouter {
 		const parts = interaction.customId.split(':');
 		const questId = parts[2];
 		const account = decodeSegment(parts[3]);
+		const filter = decodeFilter(parts[4]);
 
 		const scope = services.scopeFor(interaction.user.id);
 		const payload = await renderQuestPanel(
@@ -691,6 +704,7 @@ export class InteractionRouter {
 			questId,
 			account,
 			0,
+			filter,
 		);
 
 		await interaction.update({ ...payload });
@@ -1044,10 +1058,125 @@ export class InteractionRouter {
 		});
 	}
 
+	/** Retry button of the single quest shown in the panel. */
+	private async handlePanelRetryOne(
+		interaction: Interaction,
+		services: Services,
+	): Promise<void> {
+		if (!interaction.isMessageComponent()) return;
+		const parts = interaction.customId.split(':');
+		const questId = parts[2];
+		const account = decodeSegment(parts[3]);
+		await this.runQuestQueue(interaction as any, services, { account, filter: 'all', questId, retryOnly: false, title: 'RETRY QUEST' });
+	}
+
+	private async handleRetryFailed(
+		interaction: Interaction,
+		services: Services,
+	): Promise<void> {
+		if (!interaction.isMessageComponent()) return;
+		const parts = interaction.customId.split(':');
+		const account = decodeSegment(parts[2]);
+		const filter = decodeFilter(parts[3]);
+		await this.runQuestQueue(interaction as any, services, { account, filter, retryOnly: true, title: 'RETRY FAILED QUESTS' });
+	}
+
+	private async runQuestQueue(
+		interaction: any,
+		services: Services,
+		opts: { account: string | null; filter: 'all'|'videos'|'games'; questId?: string; retryOnly?: boolean; title: string },
+	): Promise<void> {
+		const scope = services.scopeFor(interaction.user.id);
+		if (!services.autoService.enabled(scope)) {
+			await interaction.reply({ content: 'No account/session configured. Add a user token with `/token add` (type user).', flags: MessageFlags.Ephemeral });
+			return;
+		}
+		if (services.autoService.isRunning(scope)) {
+			await interaction.reply({ content: 'A quest queue is already running. Stop it first with `!quest stop`.', flags: MessageFlags.Ephemeral });
+			return;
+		}
+		let onlyQuestIds = null;
+		if (opts.retryOnly) {
+			const failed = services.progressService.listFailed(scope.userId);
+			onlyQuestIds = new Set(failed.map((r) => r.quest_id));
+			if (onlyQuestIds.size === 0) {
+				await interaction.reply({ embeds: [infoEmbed('NOTHING TO RETRY', 'No failed automatable quests were found for this account.')], flags: MessageFlags.Ephemeral });
+				return;
+			}
+		}
+		const planInfo = await services.autoService.planQueueDetailed(scope, { account: opts.account, quest: opts.questId, onlyQuestIds });
+		let plan = planInfo.jobs;
+		if (opts.filter && opts.filter !== 'all') plan = plan.filter((job) => filterPayloadQuests([job.quest], opts.filter).length > 0);
+		const accounts = [...new Set(plan.map((job) => job.account))];
+		if (plan.length === 0) {
+			const lines = [
+				'Accounts checked: **' + planInfo.accounts.length + '**',
+				'Quests seen: **' + planInfo.available + '**',
+				'Runnable: **' + planInfo.runnable + '**',
+			];
+			if (planInfo.errors.length > 0) { lines.push('', '**Account/session issues:**'); for (const e of planInfo.errors.slice(0,5)) lines.push('- ' + e); }
+			if (planInfo.unsupported.length > 0) { lines.push('', '**Manual action required / unsupported (not auto-completed):**'); for (const item of planInfo.unsupported.slice(0,10)) lines.push('- `' + item.account + '` - ' + item.quest + (item.taskType ? ' (' + item.taskType + ')' : '')); if (planInfo.unsupported.length>10) lines.push('- ...and ' + (planInfo.unsupported.length-10) + ' more'); }
+			if (planInfo.runnable > 0 && opts.filter && opts.filter !== 'all') lines.push('', 'No quests in the selected filter (' + opts.filter + ').');
+			if (planInfo.runnable===0 && planInfo.errors.length===0 && planInfo.unsupported.length===0) lines.push('', opts.retryOnly ? 'No failed supported quests matched this selection.' : 'No supported quests are available to run right now (or they are already completed/expired).');
+			await interaction.reply({ embeds: [infoEmbed('NOTHING TO DO', lines.join('\n').slice(0,3900))], flags: MessageFlags.Ephemeral });
+			return;
+		}
+		const entries: (QueueEntry & { quest: QuestPayload })[] = plan.map((job) => {
+			const task = AutoService.taskTypeOf(job.quest);
+			const target = AutoService.targetOf(job.quest);
+			const progressValue = task ? (job.quest.user_status?.progress?.[task]?.value ?? 0) : 0;
+			return { name: job.quest.config.messages.quest_name, account: job.account, taskType: task, value: progressValue, target, state: 'queued' as const, quest: job.quest };
+		});
+		await interaction.reply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, 0, entries.length)], flags: MessageFlags.Ephemeral });
+		let summary: AutoRunSummary | null = null;
+		let lastEdit = 0;
+		try {
+			summary = await services.autoService.runAll(scope, async (_quest, progress, index) => {
+				const entry = entries[index]; if(!entry) return;
+				entry.taskType = progress.taskType; entry.value = progress.value; entry.target = progress.target; entry.state = progress.state as QueueEntry['state'];
+				const now = Date.now(); if(now-lastEdit < 1500) return; lastEdit = now;
+				try { const done = entries.filter((e)=>e.state==='done').length; await interaction.editReply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, done, entries.length)] }); } catch {}
+			}, { account: opts.account, plan });
+		} catch (error) { Logger.error('Quest queue failed: ' + (((error as any) && (error as any).message) || String(error))); }
+		for (const result of ((summary && summary.results) || [])) {
+			const entry = entries.find((candidate) => candidate.quest.id === result.questId);
+			if (!entry) continue;
+			entry.state = result.finished ? 'done' : 'failed';
+			entry.value = result.progress ?? entry.value;
+			entry.target = result.target ?? entry.target;
+			const support = AutoService.classifySupport(result.taskType);
+			const before = services.repositories.getProgress(scope.userId, result.questId);
+			services.progressService.recordAttempt({
+				discordUserId: scope.userId, questId: result.questId,
+				status: result.finished ? 'completed' : (support.status === 'supported' ? 'failed' : 'manual_action_required'),
+				value: result.progress ?? before?.value ?? 0,
+				target: result.target ?? before?.target ?? 0,
+				percent: result.target ? Math.min(100, Math.round(((result.progress ?? 0) / result.target) * 100)) : (before?.percent ?? 0),
+				enrolledAt: before?.enrolled_at ?? null,
+				completedAt: result.finished ? new Date().toISOString() : null,
+				claimedAt: before?.claimed_at ?? null,
+				taskType: result.taskType,
+				supportStatus: support.status,
+				manualActionRequired: support.manualAction ?? null,
+				lastError: result.finished ? null : (result.error ?? result.message),
+				lastResult: result.finished ? 'completed_verified' : (support.status === 'supported' ? 'failed' : support.status),
+				accountLabel: result.account,
+				incrementRetry: !result.finished,
+			});
+		}
+		const done = entries.filter((entry) => entry.state === 'done').length;
+		try { await interaction.editReply({ embeds: [questQueueEmbed(entries.slice(0,15), accounts, done, entries.length)] }); } catch {}
+		const failedLines = ((summary && summary.results) || []).filter((r)=>!r.finished).slice(0,8).map((r)=>'- ' + r.quest + ': ' + r.message);
+		try {
+			await interaction.followUp({ content: ['**' + opts.title + '**', 'Completed (verified): ' + ((summary&&summary.completed)||0), 'Failed: ' + ((summary&&summary.failed)||0), 'Skipped: ' + ((summary&&summary.skipped)||0), ...(failedLines.length ? ['', '**Details:**', ...failedLines] : []), '', 'Reward claiming is manual in Discord (captcha/client flow).'].join('\n').slice(0,1900), flags: MessageFlags.Ephemeral });
+		} catch {}
+	}
+
 	/**
 	 * The Complete All button. It shows which quests are queued for the
-	 * user's scope, runs them (with a live, throttled progress embed) and
-	 * finishes with a summary. The reply is ephemeral - nobody else sees it.
+	 * user's scope, runs them (with a live, throttled progress embed),
+	 * records every attempt and finishes with a summary. The reply is
+	 * ephemeral - nobody else sees it.
 	 */
 	private async handleCompleteAll(
 		interaction: Interaction,
@@ -1057,212 +1186,11 @@ export class InteractionRouter {
 
 		const account = decodeSegment(interaction.customId.split(':')[2]);
 		const filter = decodeFilter(interaction.customId.split(':')[3]);
-		const scope = services.scopeFor(interaction.user.id);
-
-		if (!services.autoService.enabled(scope)) {
-			await interaction.reply({
-				content:
-					'You have no account yet. Add your own token with `/token add` and then run `/quest panel`.',
-				flags: MessageFlags.Ephemeral,
-			});
-			return;
-		}
-
-		if (services.autoService.isRunning(scope)) {
-			await interaction.reply({
-				content:
-					'A quest queue is already running - use `!quest stop` to stop it.',
-				flags: MessageFlags.Ephemeral,
-			});
-			return;
-		}
-
-		const planInfo = await services.autoService.planQueueDetailed(scope, { account });
-		const plan = planInfo.jobs;
-		const accounts = [...new Set(plan.map((job) => job.account))];
-
-		if (plan.length === 0) {
-			const lines = [
-				`Accounts checked: **${planInfo.accounts.length}**`,
-				`Quests seen: **${planInfo.available}**`,
-				`Runnable: **${planInfo.runnable}**`,
-			];
-
-			if (planInfo.errors.length > 0) {
-				lines.push('', '**Account/session issues:**', ...planInfo.errors.slice(0, 5).map((e) => `- ${e}`));
-			}
-
-			if (planInfo.unsupported.length > 0) {
-				lines.push('', '**Unsupported quest task types (not automatable by this bot):**');
-				for (const item of planInfo.unsupported.slice(0, 10)) {
-					lines.push(`- \`${item.account}\` - ${item.quest}${item.taskType ? ` (${item.taskType})` : ''}`);
-				}
-				if (planInfo.unsupported.length > 10) {
-					lines.push(`- …and ${planInfo.unsupported.length - 10} more`);
-				}
-			}
-
-			if (planInfo.errors.length === 0 && planInfo.unsupported.length === 0) {
-				lines.push('', 'There are no quests available for your accounts right now (or they are already completed/expired).');
-			}
-
-			await interaction.reply({
-				embeds: [
-					infoEmbed(
-						'NOTHING TO DO',
-						lines.join('\n').slice(0, 3900),
-					),
-				],
-				flags: MessageFlags.Ephemeral,
-			});
-			return;
-		}
-
-		// The live view.
-		const entries: QueueEntry[] = plan.map((job) => ({
-				name: job.quest.config.messages.quest_name,
-				account: job.account,
-				taskType: job.quest.config.task_config_v2?.tasks
-					? Object.keys(job.quest.config.task_config_v2.tasks)[0] ?? null
-					: null,
-				value: 0,
-				target: 0,
-				state: 'queued',
-				quest: job.quest,
-			}));
-
-		if (entries.length === 0) {
-			await interaction.reply({
-				embeds: [
-					infoEmbed(
-						'NOTHING TO DO',
-						'No video/game quests are available for your accounts right now. Try `/quest panel category:all`.',
-					),
-				],
-				flags: MessageFlags.Ephemeral,
-			});
-			return;
-		}
-
-		const publish = async () => {
-			const done = entries.filter(
-				(entry) => entry.state === 'done',
-			).length;
-
-			// Discord refuses more than 5 buttons on a message, so the
-			// live view has no buttons - it is just the embed.
-			const embed = questQueueEmbed(
-				entries.slice(0, 15),
-				accounts,
-				done,
-				entries.length,
-			);
-
-			return embed;
-		};
-
-		await interaction.reply({
-			embeds: [await publish()],
-			flags: MessageFlags.Ephemeral,
-		});
-
-		let summary: Awaited<
-			ReturnType<typeof services.autoService.runAll>
-		> | null = null;
-		let lastEdit = 0;
-
-		const live = async (
-			_quest: QuestPayload,
-			progress: {
-				value: number;
-				target: number;
-				taskType: string | null;
-				state: QueueEntry['state'];
-			},
-			index: number,
-		) => {
-			const entry = entries[index];
-			if (!entry) return;
-
-			entry.taskType = progress.taskType;
-			entry.value = progress.value;
-			entry.target = progress.target;
-			entry.state = progress.state as QueueEntry['state'];
-
-			// Throttle edits - Discord only allows a few per second.
-			const now = Date.now();
-			if (now - lastEdit < 1500) return;
-			lastEdit = now;
-
-			try {
-				await interaction.editReply({
-					embeds: [await publish()],
-				});
-			} catch {
-				// The interaction expired - the follow-up reports the result.
-			}
-		};
-
-		try {
-			summary = await services.autoService.runAll(
-				scope,
-				async (quest, progress, index) => {
-					const state: QueueEntry['state'] =
-						progress.state === 'queued'
-							? 'queued'
-							: progress.state === 'running'
-								? 'running'
-								: progress.state === 'done'
-									? 'done'
-									: progress.state === 'failed'
-										? 'failed'
-										: 'skipped';
-
-					await live(quest, { ...progress, state }, index);
-				},
-				{ account, plan },
-			);
-		} catch (error) {
-			Logger.error(
-				`The complete-all queue failed: ${(error as Error).message}`,
-			);
-		}
-
-		// The final state of every quest.
-		for (const result of summary?.results ?? []) {
-			const entry = entries.find((candidate) =>
-				candidate.name.toLowerCase().includes(
-					result.quest.toLowerCase(),
-				),
-			);
-
-			if (entry) {
-				entry.state = result.finished ? 'done' : 'failed';
-			}
-		}
-
-		const done = entries.filter((entry) => entry.state === 'done').length;
-		const final = questQueueEmbed(
-			entries.slice(0, 15),
-			accounts,
-			done,
-			entries.length,
-		);
-
-		try {
-			await interaction.editReply({ embeds: [final] });
-		} catch {
-			// The interaction expired - report via a new message.
-		}
-
-		await interaction.followUp({
-			content: [
-				'**Quest queue done**',
-				`Completed: ${summary?.completed ?? 0}`,
-				`Failed: ${summary?.failed ?? 0}`,
-				`Skipped: ${summary?.skipped ?? 0}`,
-			].join('\n'),
-			flags: MessageFlags.Ephemeral,
+		await this.runQuestQueue(interaction as any, services, {
+			account,
+			filter,
+			retryOnly: false,
+			title: 'COMPLETE ALL QUESTS',
 		});
 	}
 }

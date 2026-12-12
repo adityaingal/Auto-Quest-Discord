@@ -394,6 +394,20 @@ export const MIGRATIONS: Migration[] = [
 			ALTER TABLE quest_announcements ADD COLUMN media_mode TEXT;
 		`,
 	},
+	{
+		version: 14,
+		name: 'quest_attempt_tracking',
+		sql: `
+			ALTER TABLE quest_progress ADD COLUMN task_type TEXT;
+			ALTER TABLE quest_progress ADD COLUMN support_status TEXT;
+			ALTER TABLE quest_progress ADD COLUMN manual_action_required TEXT;
+			ALTER TABLE quest_progress ADD COLUMN last_attempt_at TEXT;
+			ALTER TABLE quest_progress ADD COLUMN last_error TEXT;
+			ALTER TABLE quest_progress ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+			ALTER TABLE quest_progress ADD COLUMN last_result TEXT;
+			ALTER TABLE quest_progress ADD COLUMN account_label TEXT;
+		`,
+	},
 ];
 
 export class Database {
