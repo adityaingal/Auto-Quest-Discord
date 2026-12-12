@@ -353,6 +353,88 @@ test('token status view without live health asks for a check', () => {
 	const view = service.statusView(1, null);
 	assert.equal(view.health, null);
 	assert.ok(view.recommendation.includes('!token check 1'));
+	assert.equal(view.displayStatus, 'DISCONNECTED');
+
+	db.close();
+});
+
+test('persistent auth state survives on the token record and drives display status', () => {
+	const { db, repositories, service, vault } = createService();
+
+	repositories.addBotToken({
+		label: 'md',
+		token: vault.encrypt('token-one'),
+		type: 'user',
+		application_id: null,
+		bot_user_id: null,
+		bot_username: null,
+		account_id: '123456789012345678',
+		account_username: 'someone',
+	});
+
+	// Fresh token: unknown auth state, not connected.
+	let view = service.statusView(1, null);
+	assert.equal(view.authState, 'unknown');
+	assert.equal(view.displayStatus, 'DISCONNECTED');
+
+	repositories.updateTokenAuthState(1, 'rejected', {
+		httpStatus: 401,
+		error: 'Discord rejected this session (401 Unauthorized)',
+		failure: true,
+	});
+
+	const record = service.getById(1);
+	assert.equal(record?.authState, 'rejected');
+	assert.equal(record?.lastAuthHttpStatus, 401);
+	assert.ok(record?.lastAuthFailureAt);
+	assert.equal(record?.lastAuthAt, null);
+
+	view = service.statusView(1, null);
+	assert.equal(view.displayStatus, 'AUTHENTICATION REJECTED');
+	assert.equal(view.lastAuthHttpStatus, 401);
+
+	repositories.updateTokenAuthState(1, 'valid', {
+		httpStatus: 200,
+		success: true,
+	});
+	const healed = service.getById(1);
+	assert.equal(healed?.authState, 'valid');
+	assert.equal(healed?.lastAuthHttpStatus, 200);
+	assert.ok(healed?.lastAuthAt);
+
+	db.close();
+});
+
+test('an invalid user token is excluded from session resolution after restart', () => {
+	const { db, repositories, service, vault } = createService();
+
+	repositories.addBotToken({
+		label: 'dead',
+		token: vault.encrypt('token-one'),
+		type: 'user',
+		application_id: null,
+		bot_user_id: null,
+		bot_username: null,
+		account_id: '123456789012345678',
+		account_username: 'someone',
+	});
+	repositories.addBotToken({
+		label: 'alive',
+		token: vault.encrypt('token-two'),
+		type: 'user',
+		application_id: null,
+		bot_user_id: null,
+		bot_username: null,
+		account_id: '223456789012345678',
+		account_username: 'other',
+	});
+	repositories.touchBotToken(1, 'invalid');
+
+	const usable = service.resolveUserSessions('anyone', true);
+	assert.deepEqual(
+		usable.map((entry) => entry.label),
+		['alive'],
+	);
 
 	db.close();
 });

@@ -18,6 +18,12 @@ export type TokenRecord = {
 	status: string;
 	createdAt: string;
 	lastCheckedAt: string | null;
+	/** Persistent auth state: unknown | valid | rejected | failed. */
+	authState: string;
+	lastAuthAt: string | null;
+	lastAuthHttpStatus: number | null;
+	lastAuthError: string | null;
+	lastAuthFailureAt: string | null;
 	/** Masked token - the plain value is never returned or logged. */
 	masked: string;
 	/** Short fingerprint so two tokens can be told apart. */
@@ -31,6 +37,8 @@ export type TokenCheck = {
 	username: string | null;
 	id: string | null;
 	message: string;
+	/** Discord HTTP status when the check reached Discord, else null. */
+	httpStatus?: number | null;
 };
 
 /**
@@ -64,6 +72,24 @@ export type TokenStatusView = {
 	health: SessionHealthHint | null;
 	disabled: boolean;
 	recommendation: string;
+	/** Persistent auth state from the database (migration 15). */
+	authState: string;
+	lastAuthAt: string | null;
+	lastAuthHttpStatus: number | null;
+	lastAuthError: string | null;
+	lastAuthFailureAt: string | null;
+	/**
+	 * Dashboard indicator. CONNECTED is only shown with a live successful
+	 * validation this run - never inferred from stored data alone. EXPIRED
+	 * is deliberately not auto-assigned: Discord's 401 does not distinguish
+	 * an expired credential from a revoked one.
+	 */
+	displayStatus:
+		| 'CONNECTED'
+		| 'DISCONNECTED'
+		| 'AUTHENTICATION REJECTED'
+		| 'REQUIRES LOGIN'
+		| 'NETWORK ERROR';
 };
 
 /**
@@ -178,6 +204,7 @@ export class TokenService {
 					valid: false,
 					username: null,
 					id: null,
+					httpStatus: response.status,
 					message:
 						response.status === 401
 							? 'Discord rejected this token (HTTP 401). It was probably reset or copied incompletely.'
@@ -196,6 +223,7 @@ export class TokenService {
 					valid: false,
 					username: null,
 					id: null,
+					httpStatus: response.status,
 					message:
 						'That is a user account token. Use the type **user** to register it.',
 				};
@@ -206,6 +234,7 @@ export class TokenService {
 					valid: false,
 					username: null,
 					id: null,
+					httpStatus: response.status,
 					message:
 						'That is a bot token. Use the type **bot** to register it.',
 				};
@@ -215,6 +244,7 @@ export class TokenService {
 				valid: true,
 				username: body.username,
 				id: body.id,
+				httpStatus: response.status,
 				message: `Valid ${expected} token for ${body.username} (${body.id}).`,
 			};
 		} catch (error) {
@@ -263,6 +293,12 @@ export class TokenService {
 		Logger.info(
 			`${type} token "${cleanLabel}" registered for ${check.username}`,
 		);
+
+		const record = this.findByLabel(cleanLabel, ownerUserId);
+		this.repositories.updateTokenAuthState(record.id, 'valid', {
+			httpStatus: check.httpStatus ?? 200,
+			success: true,
+		});
 
 		return this.findByLabel(cleanLabel, ownerUserId);
 	}
@@ -319,6 +355,11 @@ export class TokenService {
 			status: row.status,
 			createdAt: row.created_at,
 			lastCheckedAt: row.last_checked_at,
+			authState: row.auth_state ?? 'unknown',
+			lastAuthAt: row.last_auth_at ?? null,
+			lastAuthHttpStatus: row.last_auth_http_status ?? null,
+			lastAuthError: row.last_auth_error ?? null,
+			lastAuthFailureAt: row.last_auth_failure_at ?? null,
 			masked: TokenService.mask(plain),
 			fingerprint: TokenService.fingerprint(plain),
 			ownerUserId: row.owner_user_id,
@@ -409,6 +450,19 @@ export class TokenService {
 			recommendation = 'No action needed.';
 		}
 
+		const displayStatus: TokenStatusView['displayStatus'] =
+			disabled || record.authState === 'rejected'
+				? 'AUTHENTICATION REJECTED'
+				: health?.category === 'network' ||
+						health?.category === 'timeout' ||
+						health?.category === 'server_error'
+					? 'NETWORK ERROR'
+					: record.status === 'invalid'
+						? 'REQUIRES LOGIN'
+						: health?.state === 'active'
+							? 'CONNECTED'
+							: 'DISCONNECTED';
+
 		return {
 			id: record.id,
 			label: record.label,
@@ -421,6 +475,12 @@ export class TokenService {
 			health: health ?? null,
 			disabled,
 			recommendation,
+			authState: record.authState,
+			lastAuthAt: record.lastAuthAt,
+			lastAuthHttpStatus: record.lastAuthHttpStatus,
+			lastAuthError: record.lastAuthError,
+			lastAuthFailureAt: record.lastAuthFailureAt,
+			displayStatus,
 		};
 	}
 
@@ -452,6 +512,20 @@ export class TokenService {
 
 		const check = await this.check(plain, row.type);
 		this.repositories.touchBotToken(id, check.valid ? 'active' : 'invalid');
+		this.repositories.updateTokenAuthState(
+			id,
+			check.valid
+				? 'valid'
+				: check.httpStatus === 401 || check.httpStatus === 403
+					? 'rejected'
+					: 'failed',
+			{
+				httpStatus: check.httpStatus ?? null,
+				error: check.valid ? null : check.message.slice(0, 300),
+				success: check.valid,
+				failure: !check.valid,
+			},
+		);
 
 		return check;
 	}

@@ -592,6 +592,8 @@ async function handleToken(
 				`**#${view.id} ${view.label}** (${view.type}) - ${view.accountUsername ?? view.botUsername ?? 'unknown'}`,
 				`Stored status: ${view.storedStatus} · last checked: ${view.lastCheckedAt ?? 'never'}`,
 				`Fingerprint: \`${view.fingerprint}\``,
+				`Authentication status: **${view.displayStatus}** · stored auth_state: ${view.authState}`,
+				`Last authentication: ${view.lastAuthAt ?? 'never'} (HTTP ${view.lastAuthHttpStatus ?? '-'}) · last auth failure: ${view.lastAuthFailureAt ?? 'never'}${view.lastAuthError ? ` · ${view.lastAuthError.slice(0, 200)}` : ''}`,
 				health
 					? [
 							`Live health: ${health.state} · HTTP ${health.httpStatus ?? '-'} (${health.category ?? 'none'}) · disabled: ${health.disabled ? 'yes' : 'no'}`,
@@ -1167,6 +1169,13 @@ async function handleDeveloper(
 				return;
 			}
 
+			const summary = [
+				`Quest automation: **${services.autoService.isAutomationEnabled?.() === false ? 'DISABLED (QUEST_AUTOMATION=false, read-only)' : 'ENABLED'}**`,
+				'Gateway (user sessions): NOT MONITORED - this bot uses REST user sessions only. In the Discord client, Gateway 4003 means diagnose/revalidate, 4004 means authentication failed, INVALID_SESSION resumes or re-identifies once.',
+				'Recovery: for AUTHENTICATION REJECTED sessions run `!token remove <id>`, then sign in through the official Discord client/app (completing any prompts) and re-add via `/token add`. Never reuse a copied token Discord has revoked.',
+				'',
+			].join('\n');
+
 			const blocks = tokens.map((token) => {
 				const health =
 					services.autoService.getSessionHealthByLabel?.(
@@ -1178,6 +1187,7 @@ async function handleDeveloper(
 					health
 						? `Live: ${health.state} · HTTP ${health.httpStatus ?? '-'} (${health.category ?? 'none'}) · disabled: ${health.disabled ? 'yes' : 'no'} · last success: ${health.lastSuccessAt ?? 'never'} · last failure: ${health.lastFailureAt ?? 'never'}${health.lastError ? `\nLast error: ${health.lastError.slice(0, 200)}` : ''}`
 						: 'Live: not validated this run.',
+					`Status: **${view.displayStatus}** · auth_state: ${view.authState} · last auth: ${view.lastAuthAt ?? 'never'} (HTTP ${view.lastAuthHttpStatus ?? '-'}) · last auth failure: ${view.lastAuthFailureAt ?? 'never'}`,
 					`Action: ${view.recommendation}`,
 				].join('\n');
 			});
@@ -1186,7 +1196,7 @@ async function handleDeveloper(
 				message,
 				infoEmbed(
 					`AUTHCHECK (${tokens.length} session(s))`,
-					blocks.join('\n\n').slice(0, 4000),
+					(summary + blocks.join('\n\n')).slice(0, 4000),
 				),
 			);
 			return;

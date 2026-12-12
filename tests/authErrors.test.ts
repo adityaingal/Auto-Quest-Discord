@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyHttpError } from '../bot/integrations/userSession';
+import {
+	classifyGatewayCloseCode,
+	classifyGatewaySignal,
+	classifyHttpError,
+} from '../bot/integrations/userSession';
 
 test('401 is an authentication rejection and is never retried', () => {
 	const classified = classifyHttpError(401, '401: Unauthorized');
@@ -52,6 +56,34 @@ test('network failures and timeouts (status 0) are retryable', () => {
 	assert.equal(network.category, 'network');
 	assert.equal(network.retryable, true);
 	assert.equal(network.authRejected, false);
+});
+
+test('gateway 4003 means diagnose - it is not proof the credential is invalid', () => {
+	const classified = classifyGatewayCloseCode(4003);
+	assert.equal(classified.category, 'not_authenticated');
+	assert.equal(classified.authRejected, false);
+	assert.equal(classified.action, 'diagnose');
+	assert.equal(classified.retryable, false);
+});
+
+test('gateway 4004 means authentication failed - stop retries', () => {
+	const classified = classifyGatewayCloseCode(4004);
+	assert.equal(classified.category, 'authentication_failed');
+	assert.equal(classified.authRejected, true);
+	assert.equal(classified.action, 'stop_retries');
+	assert.equal(classified.retryable, false);
+});
+
+test('INVALID_SESSION resumes or re-identifies once', () => {
+	const classified = classifyGatewaySignal('INVALID_SESSION');
+	assert.equal(classified.category, 'invalid_session');
+	assert.equal(classified.authRejected, false);
+	assert.equal(classified.action, 'resume_or_reidentify_once');
+	assert.equal(classified.retryable, true);
+
+	const unknown = classifyGatewaySignal(1000);
+	assert.equal(unknown.category, 'unknown');
+	assert.equal(unknown.action, 'none');
 });
 
 test('other 4xx errors are not retried and do not disable the session', () => {

@@ -207,7 +207,7 @@ function fakeLinked() {
 test('migrations v1-v9 are unchanged and v10+ are additive', () => {
 	assert.deepEqual(
 		MIGRATIONS.map((migration) => migration.version),
-		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+		[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
 	);
 
 	const v9 = MIGRATIONS.find((migration) => migration.version === 9)!;
@@ -258,6 +258,17 @@ test('migrations v1-v9 are unchanged and v10+ are additive', () => {
 	assert.ok(v14.sql.includes('ALTER TABLE quest_progress ADD COLUMN last_result'));
 	assert.ok(!v14.sql.includes('DELETE'));
 	assert.ok(!v14.sql.includes('DROP'));
+
+	const v15 = MIGRATIONS.find((migration) => migration.version === 15)!;
+	assert.equal(v15.name, 'token_auth_state');
+	// Additive columns on tokens only: persistent session auth diagnostics.
+	assert.ok(v15.sql.includes('ALTER TABLE tokens ADD COLUMN auth_state'));
+	assert.ok(v15.sql.includes('ALTER TABLE tokens ADD COLUMN last_auth_at'));
+	assert.ok(v15.sql.includes('ALTER TABLE tokens ADD COLUMN last_auth_http_status'));
+	assert.ok(v15.sql.includes('ALTER TABLE tokens ADD COLUMN last_auth_error'));
+	assert.ok(v15.sql.includes('ALTER TABLE tokens ADD COLUMN last_auth_failure_at'));
+	assert.ok(!v15.sql.includes('DELETE'));
+	assert.ok(!v15.sql.includes('DROP'));
 });
 
 test('published variants with different assets and start times share one identity', () => {

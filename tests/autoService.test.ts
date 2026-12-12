@@ -387,6 +387,31 @@ test('a 401 mid-run skips the remaining quests of that session', async () => {
 	);
 });
 
+/** Counts listQuests calls so duplicate-session tests can observe use. */
+class CountingSession extends FakeSession {
+	listCalls = 0;
+
+	async listQuests() {
+		this.listCalls++;
+		return super.listQuests();
+	}
+}
+
+test('duplicate session labels in one scope are used only once', async () => {
+	const first = new CountingSession('main');
+	const second = new CountingSession('main');
+	const service = new AutoService(() => [
+		{ label: 'main', session: first.asSession() },
+		{ label: 'main', session: second.asSession() },
+	]);
+
+	assert.deepEqual(service.accounts(SCOPE), ['main']);
+
+	await service.listAllLiveQuests(SCOPE);
+	assert.equal(first.listCalls, 1);
+	assert.equal(second.listCalls, 0);
+});
+
 test('the plan holds the quests of every account', async () => {
 	const first = new FakeSession('first', [quest({ WATCH_VIDEO: { target: 40 } })]);
 	const second = new FakeSession('second', [

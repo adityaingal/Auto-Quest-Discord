@@ -263,7 +263,28 @@ export function createServices(
 					.find(
 						(entry) => entry.label === label && entry.type === 'user',
 					);
-				if (row) repositories.touchBotToken(row.id, 'invalid');
+				if (!row) return;
+				repositories.touchBotToken(row.id, 'invalid');
+				repositories.updateTokenAuthState(row.id, 'rejected', {
+					httpStatus: status,
+					error:
+						status === 403
+							? 'Discord answered 403 Forbidden for this session'
+							: 'Discord rejected this session (401 Unauthorized)',
+					failure: true,
+				});
+			},
+			onSessionSuccess: (label) => {
+				const row = repositories
+					.listBotTokens()
+					.find(
+						(entry) => entry.label === label && entry.type === 'user',
+					);
+				if (!row) return;
+				repositories.updateTokenAuthState(row.id, 'valid', {
+					httpStatus: 200,
+					success: true,
+				});
 			},
 		},
 	);

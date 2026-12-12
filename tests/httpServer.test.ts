@@ -50,15 +50,21 @@ test('the health endpoint reports the bot status', async () => {
 		uptime: number;
 		users?: number;
 		quests?: number;
+		sessions?: unknown;
+		authState?: unknown;
+		tokens?: unknown;
 	};
 
 	assert.equal(body.status, 'ok');
 	assert.equal(typeof body.uptime, 'number');
 
 	// The endpoint is public, so it must not report how many people use the
-	// bot.
+	// bot - and must never leak authentication/session state.
 	assert.equal(body.users, undefined);
 	assert.equal(body.quests, undefined);
+	assert.equal(body.sessions, undefined);
+	assert.equal(body.authState, undefined);
+	assert.equal(body.tokens, undefined);
 
 	server.close();
 	db.close();

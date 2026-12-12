@@ -170,6 +170,12 @@ export type AutoSettings = {
 	 * status as invalid so restarts do not resurrect the dead session.
 	 */
 	onSessionRejected?(label: string, status: number): void;
+	/**
+	 * Called when a session transitions into a validated-working state
+	 * (first success after unknown/failed). The wiring persists auth_state
+	 * 'valid' so diagnostics survive restarts.
+	 */
+	onSessionSuccess?(label: string): void;
 };
 
 export type RunAllOptions = {
@@ -283,12 +289,33 @@ export class AutoService {
 		return this.running.has(AutoService.key(scope));
 	}
 
+	private readonly warnedDuplicateLabels = new Set<string>();
+
 	private resolveSessions(scope: AccountScope): SessionEntry[] {
+		let entries: SessionEntry[];
 		try {
-			return this.sessionsProvider(scope) ?? [];
+			entries = this.sessionsProvider(scope) ?? [];
 		} catch {
 			return [];
 		}
+
+		// Duplicate-session prevention: two entries with the same label in
+		// one scope (e.g. a room account and a user token registered under
+		// the same name) must not both be used - keep the first, warn once.
+		const byLabel = new Map<string, SessionEntry>();
+		for (const entry of entries) {
+			if (byLabel.has(entry.label)) {
+				if (!this.warnedDuplicateLabels.has(entry.label)) {
+					this.warnedDuplicateLabels.add(entry.label);
+					Logger.warn(
+						`Duplicate session label "${entry.label}" in one scope - ignoring all but the first entry. Rename/remove the duplicate token.`,
+					);
+				}
+				continue;
+			}
+			byLabel.set(entry.label, entry);
+		}
+		return [...byLabel.values()];
 	}
 
 	private sessionsOf(scope: AccountScope): SessionEntry[] {
@@ -332,12 +359,22 @@ export class AutoService {
 		}
 
 		if (status >= 200 && status < 300) {
+			const wasActive = health.state === 'active';
 			health.httpStatus = status;
 			health.category = null;
 			health.lastError = null;
 			health.lastSuccessAt = now;
 			health.successes++;
-			if (!health.disabled) health.state = 'active';
+			if (!health.disabled) {
+				health.state = 'active';
+				if (!wasActive) {
+					try {
+						this.settings?.onSessionSuccess?.(label);
+					} catch {
+						// Persistence is best-effort.
+					}
+				}
+			}
 			return classified;
 		}
 

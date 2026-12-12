@@ -105,6 +105,78 @@ export function parseRetryAfterMsFromText(
 	return Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : null;
 }
 
+/**
+ * Gateway close/event classification. This bot keeps no user Gateway
+ * connection (REST only), so these codes come from the Discord *client*
+ * the user logs in with. They are classified here so diagnostics never
+ * over-claim: 4003 (not authenticated on resume) only means "diagnose" -
+ * it is not proof the credential is invalid - while 4004 (authentication
+ * failed at IDENTIFY) means the credential itself was rejected.
+ */
+export type GatewayCloseCategory =
+	| 'not_authenticated'
+	| 'authentication_failed'
+	| 'invalid_session'
+	| 'unknown';
+
+export type ClassifiedGatewayEvent = {
+	category: GatewayCloseCategory;
+	/** True only when the credential itself was rejected (4004). */
+	authRejected: boolean;
+	action: 'diagnose' | 'stop_retries' | 'resume_or_reidentify_once' | 'none';
+	retryable: boolean;
+};
+
+export function classifyGatewayCloseCode(
+	code: number,
+): ClassifiedGatewayEvent {
+	if (code === 4003) {
+		return {
+			category: 'not_authenticated',
+			authRejected: false,
+			action: 'diagnose',
+			retryable: false,
+		};
+	}
+	if (code === 4004) {
+		return {
+			category: 'authentication_failed',
+			authRejected: true,
+			action: 'stop_retries',
+			retryable: false,
+		};
+	}
+	return {
+		category: 'unknown',
+		authRejected: false,
+		action: 'none',
+		retryable: false,
+	};
+}
+
+export function classifyGatewaySignal(
+	signal: number | string,
+): ClassifiedGatewayEvent {
+	if (typeof signal === 'number') return classifyGatewayCloseCode(signal);
+	if (signal === 'INVALID_SESSION') {
+		// Per Discord's Gateway docs the client resumes with the stored
+		// session_id/sequence, falling back to one fresh IDENTIFY - it is
+		// not by itself an authentication rejection.
+		return {
+			category: 'invalid_session',
+			authRejected: false,
+			action: 'resume_or_reidentify_once',
+			retryable: true,
+		};
+	}
+	return {
+		category: 'unknown',
+		authRejected: false,
+		action: 'none',
+		retryable: false,
+	};
+}
+
 export function classifyHttpError(
 	status: number,
 	error?: string | null,

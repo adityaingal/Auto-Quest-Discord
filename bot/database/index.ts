@@ -408,6 +408,17 @@ export const MIGRATIONS: Migration[] = [
 			ALTER TABLE quest_progress ADD COLUMN account_label TEXT;
 		`,
 	},
+	{
+		version: 15,
+		name: 'token_auth_state',
+		sql: `
+			ALTER TABLE tokens ADD COLUMN auth_state TEXT NOT NULL DEFAULT 'unknown';
+			ALTER TABLE tokens ADD COLUMN last_auth_at TEXT;
+			ALTER TABLE tokens ADD COLUMN last_auth_http_status INTEGER;
+			ALTER TABLE tokens ADD COLUMN last_auth_error TEXT;
+			ALTER TABLE tokens ADD COLUMN last_auth_failure_at TEXT;
+		`,
+	},
 ];
 
 export class Database {

@@ -74,6 +74,10 @@ services:
         sync: false
       - key: GUILD_ID
         sync: false
+      # Kill-switch: set to false in the Render dashboard to make the bot
+      # read-only (no Complete All / Retry / auto-pilot runs).
+      - key: QUEST_AUTOMATION
+        sync: false
     disk:
       name: quest-data
       mountPath: /var/data

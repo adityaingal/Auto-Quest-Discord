@@ -14,6 +14,12 @@ export type TokenRow = {
 	status: string;
 	created_at: string;
 	last_checked_at: string | null;
+	/** Persistent session auth state (migration 15); absent on old rows. */
+	auth_state?: string | null;
+	last_auth_at?: string | null;
+	last_auth_http_status?: number | null;
+	last_auth_error?: string | null;
+	last_auth_failure_at?: string | null;
 };
 
 export type AccountLink = {
@@ -1275,7 +1281,11 @@ export class Repositories {
 				bot_username = excluded.bot_username,
 				account_id = excluded.account_id,
 				account_username = excluded.account_username,
-				status = 'active'`,
+				status = 'active',
+				auth_state = 'unknown',
+				last_auth_http_status = NULL,
+				last_auth_error = NULL,
+				last_auth_failure_at = NULL`,
 			row.label,
 			row.token,
 			row.type,
@@ -1332,6 +1342,39 @@ export class Repositories {
 		this.db.run(
 			`UPDATE tokens SET status = ?, last_checked_at = datetime('now') WHERE id = ?`,
 			status,
+			id,
+		);
+	}
+
+	/**
+	 * Persists the result of the last authentication interaction for a token
+	 * (valid after a success, rejected after 401/403, failed after transient
+	 * errors). Never stores credentials - only status, timestamps and the
+	 * already-redacted error text.
+	 */
+	updateTokenAuthState(
+		id: number,
+		state: string,
+		patch: {
+			httpStatus?: number | null;
+			error?: string | null;
+			success?: boolean;
+			failure?: boolean;
+		} = {},
+	): void {
+		this.db.run(
+			`UPDATE tokens SET
+				auth_state = ?,
+				last_auth_http_status = ?,
+				last_auth_error = ?,
+				last_auth_at = CASE WHEN ? = 1 THEN datetime('now') ELSE last_auth_at END,
+				last_auth_failure_at = CASE WHEN ? = 1 THEN datetime('now') ELSE last_auth_failure_at END
+			 WHERE id = ?`,
+			state,
+			patch.httpStatus ?? null,
+			patch.error ?? null,
+			patch.success ? 1 : 0,
+			patch.failure ? 1 : 0,
 			id,
 		);
 	}
