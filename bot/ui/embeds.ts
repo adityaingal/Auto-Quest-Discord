@@ -152,6 +152,19 @@ function supportFieldValue(
 	includeClaimGuidance = true,
 ): string {
 	const support = supportOf(quest);
+
+	// An expired quest cannot be completed or claimed whatever its task
+	// type - say so first instead of implying it is still automatable.
+	if (quest.eligibility === QuestEligibility.EXPIRED) {
+		return [
+			'⛔ Expired - this quest can no longer be completed or claimed.',
+			`Task-type support: ${SUPPORT_LABELS[support.status]}`,
+			support.reason,
+		]
+			.join('\n')
+			.slice(0, 1024);
+	}
+
 	const lines = [SUPPORT_LABELS[support.status], support.reason];
 
 	if (support.manualAction) {
@@ -1255,18 +1268,33 @@ export function checkProgressEmbed(summary: {
 		.setTimestamp();
 
 	if (summary.quests && summary.quests.length > 0) {
+		// Support is only meaningful for quests that can still be played.
+		// Expired/completed/unavailable quests are excluded so a supported
+		// task type on a dead quest never inflates the actionable count.
+		const actionable = summary.quests.filter(
+			(quest) =>
+				quest.eligibility === QuestEligibility.AVAILABLE ||
+				quest.eligibility === QuestEligibility.ENROLLED ||
+				quest.eligibility === QuestEligibility.IN_PROGRESS,
+		);
 		const countSupport = (status: SupportInfo['status']) =>
-			summary.quests!.filter(
-				(quest) => supportOf(quest).status === status,
-			).length;
+			actionable.filter((quest) => supportOf(quest).status === status)
+				.length;
+		const excluded = summary.quests.length - actionable.length;
+		const manualOrUnsupported =
+			countSupport('manual_action_required') +
+			countSupport('unsupported');
 
 		embed.addFields({
-			name: 'Automation support',
+			name: 'Automation support (active quests)',
 			value:
 				`✅ Supported: ${countSupport('supported')} | ` +
 				`⚠️ Manual action required: ${countSupport('manual_action_required')} | ` +
 				`❌ Unsupported: ${countSupport('unsupported')}\n` +
-				'Manual/unsupported quests are listed in the panel - complete and claim those in Discord.',
+				`Expired/completed/unavailable quests (${excluded}) are excluded.` +
+				(manualOrUnsupported > 0
+					? '\nManual/unsupported quests are listed in the panel - complete and claim those in Discord.'
+					: ''),
 		});
 	}
 

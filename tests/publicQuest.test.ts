@@ -1794,6 +1794,11 @@ test('check all progress summarises only the caller and syncs status', async (t)
 	assert.ok(text.includes('Expired'));
 	assert.ok(text.includes('Claimable rewards'));
 	assert.ok(text.includes('Nothing was claimed automatically'));
+	// Support counts cover active quests only: 1 available (supported task),
+	// the expired and completed quests are excluded from the actionable total.
+	assert.ok(text.includes('Automation support (active quests)'));
+	assert.ok(text.includes('Supported: 1'));
+	assert.ok(text.includes('(2) are excluded'));
 });
 
 test('a live account refresh updates the stored progress', async (t) => {
