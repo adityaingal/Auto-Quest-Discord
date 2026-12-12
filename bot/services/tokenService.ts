@@ -424,7 +424,8 @@ export class TokenService {
 		if (disabled && health?.category === 'unauthorized') {
 			recommendation =
 				`Discord rejected this session with HTTP ${health.httpStatus ?? 401}. ` +
-				`Remove it with !token remove ${id}. Re-add credentials only through the supported flow (/token add after signing in via the official Discord client/app and completing any prompts) - do not reuse a copied token Discord has revoked.`;
+				`Remove it with !token remove ${id} and do not reuse this copied token. ` +
+				'Sign in only through the official Discord client/app (completing any prompts). A copied browser session token added here may be revoked by Discord again, so do not re-add this credential to circumvent the rejection.';
 		} else if (disabled && health?.category === 'forbidden') {
 			recommendation =
 				`Discord answered HTTP ${health.httpStatus ?? 403} Forbidden for this session and it has been disabled. ` +

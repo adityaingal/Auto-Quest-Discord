@@ -1172,7 +1172,7 @@ async function handleDeveloper(
 			const summary = [
 				`Quest automation: **${services.autoService.isAutomationEnabled?.() === false ? 'DISABLED (QUEST_AUTOMATION=false, read-only)' : 'ENABLED'}**`,
 				'Gateway (user sessions): NOT MONITORED - this bot uses REST user sessions only. In the Discord client, Gateway 4003 means diagnose/revalidate, 4004 means authentication failed, INVALID_SESSION resumes or re-identifies once.',
-				'Recovery: for AUTHENTICATION REJECTED sessions run `!token remove <id>`, then sign in through the official Discord client/app (completing any prompts) and re-add via `/token add`. Never reuse a copied token Discord has revoked.',
+				'Recovery: for AUTHENTICATION REJECTED sessions run `!token remove <id>` and sign in only through the official Discord client/app (completing any prompts). Never reuse or re-copy a token Discord has revoked - doing so repeats the rejection loop.',
 				'',
 			].join('\n');
 
